@@ -44,6 +44,9 @@ Copy `.env.example` to `.env.local`, set `GEMINI_API_KEY`, and restart Next.js. 
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Google Gemini API compatibility endpoint |
 | `BROWSER_DATA_DIR` | `.data` | Local records and screenshots |
 | `BROWSER_DENIED_DOMAINS` | Empty | Comma-separated global domain denylist, including subdomains |
+| `BROWSER_PROXY_SECRET` | Empty | Enable trusted proxy identities on run creation. Use a random shared secret of at least 32 characters |
+| `BROWSER_USER_DAILY_LIMIT` | 50 locally, 20 behind proxy | Accepted runs per user in a rolling 24 hours |
+| `BROWSER_IP_MINUTE_LIMIT` | 10 | Accepted runs from one client address in a rolling minute |
 
 Requests go to Google using its [Gemini API compatibility endpoint](https://ai.google.dev/gemini-api/docs/openai#function-calling), authenticated with your Gemini key. Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Each decision requests one browser action. A schema extraction uses an additional model call within the same run budget. Live model execution requires your own key and incurs provider charges. The guided demo and automated tests need no key.
 
@@ -63,10 +66,12 @@ Requests go to Google using its [Gemini API compatibility endpoint](https://ai.g
 
 ## Phase 2 reliability
 
-- The runner retries explicit GET navigation once on selected temporary network errors and HTTP 502, 503 or 504. It checks the destination on each attempt. It rechecks blank or changing pages once after 700 ms without reloading. The retry logic never repeats a click, submission or approval.
+- The runner retries explicit GET navigation once on selected temporary network errors and HTTP 502, 503 or 504. It checks the destination on each attempt. For DNS64, a translated address in `64:ff9b::/96` requires a matching public IPv4 answer. Every address must pass the check.
+- Blank, changing and loading pages get up to four fresh observations after delays of 250, 500, 1,000 and 1,500 ms. The runner recognizes loading text, visible busy regions and indeterminate progress bars. Price tasks also wait through the first three delays for a price to appear. The inspector records `observationRetries`. A page still marked as loading cannot supply evidence.
+- The runner checks the control again after approval. If its observed ID, label, role, link, options or state changed, the model must choose again and obtain fresh approval. Observation retries never reload a page or replay a click, submission or approval.
 - The next model turn receives step errors and page issues. Three identical proposed actions within five turns stop the run when the URL, scroll position and observed text match. The inspector shows retries and failure codes. Both the API and CLI expose `failureCode`. The API returns the explanation in `failureReason` and the CLI uses `error`.
 - For recognized current-information tasks, the runner requires quotes from readable pages visited in this run. An article returned as `{title,link,date}` can also be checked against a headline link and nearby date. Blocked and blank pages cannot serve as sources. A rejected answer goes back to the model for correction if budget remains. A second rejected answer stops the run.
-- For recognized product price requests, the runner checks the product and currency amount in each excerpt. Comparisons require at least two distinct seller hostnames, or three when explicitly requested. The runner ranks same-product, same-currency offers and reports the lowest cited price. Sources appear alongside the result and in copied or downloaded JSON as `{result,sources}`.
+- For recognized product price requests, the runner prioritizes excerpts near the requested item, checks the product and currency amount, and checks a single requested GB or TB capacity independently of the model number. Comparisons require at least two distinct seller hostnames, or three when explicitly requested. The runner ranks same-product, same-currency offers and reports the lowest cited price. Sources appear alongside the result and in copied or downloaded JSON as `{result,sources}`.
 
 These checks use English keywords, common currency formats and text matching. They can miss valid results, especially on dynamic pages or for variants and financing. Matching a quote cannot establish that every claim follows from it, that an article is the newest anywhere, or that different hostnames represent independent sellers. Inspect the links and excerpts before relying on a result.
 
@@ -106,13 +111,27 @@ Example action arguments
 
 Runs are shared across this one local workspace; there are no user accounts or per-user ownership checks. The queue is not a durable job broker. Use one long-lived Node.js process and one data directory; serverless hosting and multiple replicas are unsupported.
 
+### Run creation limits
+
+`POST /api/runs` checks user, IP, workspace and queue limits together. Only accepted runs consume quota, including those later cancelled or failed. A full queue or exhausted limit returns HTTP 429 with `Retry-After` in seconds. The workspace cap of 50 runs per day and 10 outstanding runs still applies. Limit overrides must be positive integers. The CLI and benchmark use separate stores.
+
+By default the loopback server uses one local user and IP. It ignores caller-supplied identity and forwarding headers. For distinct users, set `BROWSER_PROXY_SECRET` on the server and a trusted authenticating reverse proxy. Restrict direct server access and have the proxy **overwrite** these three headers on every run creation request.
+
+| Header | Value supplied by the proxy |
+| --- | --- |
+| `X-Browser-Proxy-Secret` | Shared secret, never sent to the browser |
+| `X-Authenticated-User` | Stable, opaque user ID of up to 160 characters |
+| `X-Real-IP` | One verified IPv4 or IPv6 client address |
+
+With proxy mode enabled, missing or invalid identities are rejected. IPv4-mapped IPv6 addresses share the IPv4 bucket. Hashed quota keys persist with the run on disk and stay out of API responses and SSE. Existing records without keys count toward workspace limits. The proxy configuration covers run creation only. History, approvals and screenshots still share one workspace.
+
 ## Safety and limitations
 
 The dev and production scripts bind to loopback. Keep this MVP local; it is not ready for public deployment.
 
 URL checks block non-web protocols, credentials in URLs, nonstandard ports, local hostnames, and private/reserved IPv4 and IPv6 addresses. DNS is checked for browser requests and redirect targets; optional exact hostname allowlists and a denylist apply. WebSockets, service workers, downloads, extra pages, and non-approved non-GET requests are blocked. Page content is framed as untrusted data in the model prompt.
 
-These checks are defense in depth, not a network sandbox. DNS validation and the browser's actual connection are separate operations, so DNS rebinding is not fully prevented. A browser context isolates session state, not operating-system resources; it has no container memory cap or enforced network egress policy. Page scripts can execute, and approvals do not guarantee that arbitrary sites are harmless. Add container/network isolation, a DNS-pinning egress proxy, authentication, and trusted rate-limit identities before exposing the service. Test only on sites you are permitted to automate.
+DNS validation and the browser's actual connection are separate operations, so DNS rebinding is not fully prevented. A browser context isolates session state but has no container memory cap or enforced network egress policy. Page scripts can execute, and approvals do not guarantee that arbitrary sites are harmless. Add container/network isolation, a DNS-pinning egress proxy, authentication and run ownership before exposing the service. Test only on sites you are permitted to automate.
 
 Do not supply credentials, personal information, or payment details. Tasks, action arguments, page observations, and screenshots are stored locally without encryption; credential filtering is not comprehensive. Local data is excluded from Git. CAPTCHA bypass and authenticated personal accounts are out of scope.
 
@@ -133,11 +152,26 @@ npm run test:ui          # desktop/mobile UI, SSE, approval, table, download, hi
 
 `TEST_BASE_URL` can override the UI test's default `http://127.0.0.1:3000`. Browser integration tests use isolated data directories under ignored `artifacts/`. UI smoke tests create a demo run in the running server's history and save screenshots under `artifacts/`.
 
-Individual live calls have been tested. The PRD's 15–20 task benchmark suite is still pending. No success-rate or cost-performance claims are made yet.
+## Reliability benchmark
+
+```sh
+npm run benchmark
+npm run benchmark -- js-price approved-form delayed-variant
+```
+
+The [16 tasks](benchmark/tasks.ts) run sequentially through Chromium and Gemini. All require a configured model key and can incur charges. Twelve use public pages on eight hosts with interactions rejected. Four intercept browser requests and serve test HTML for catalog search, an approved multi-field form and two three-store comparisons. Only the two interactive fixtures approve actions automatically. Each task has a 12-step, 90-second and 30,000-token ceiling. The harness pauses three seconds between cases and stops on a provider quota error.
+
+A pass requires both a successful run and the expected answer or ranked offers. The harness saves an isolated history and `report.json` under `artifacts/benchmark-<timestamp>/`. It exits nonzero below 70% success, on a loop or on provider quota exhaustion. The report lists any unattempted tasks separately. Step medians use successful tasks. Time and token medians include failed attempts and exclude the pause between cases.
+
+| Phase 2 measurement, 2026-12-26 | Passed | Public pages | Fixtures | Median steps | Median time | Median tokens | Loops |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [Initial](benchmark/results/phase-2-initial.json) | 12/16 (75%) | 9/12 | 3/4 | 1 | 4.43 s | 3,023.5 | 0 |
+| [After citation schema changes](benchmark/results/phase-2.json) | 14/16 (87.5%) | 11/12 | 3/4 | 1 | 5.80 s | 2,683 | 0 |
+
+Both runs used `gemini-3.5-flash-lite`. Three initial failures involved malformed citations. The later run hit a Gemini 503 during `scroll-grid` and a 429 during `delayed-variant`. Both count as failures. After the cooldown and a schema update requiring both product and price on price citations, [both tasks passed separately](benchmark/results/phase-2-recheck.json). These are individual measurements on mostly short tasks and training sites. Results may change with site content, model behavior or quota.
 
 ## Next milestones
 
-1. Expand live reliability testing across retailers, product variants, search providers and dynamic pages.
-2. Move execution to a separate worker; replace local queue/store with BullMQ, Redis, PostgreSQL, and screenshot object storage.
-3. Add authentication, per-user budgets/rate limits, isolated browser containers, DNS-pinned network egress, and graceful worker shutdown.
-4. Add the benchmark suite, container builds, CI, and AWS deployment described in the PRD.
+1. Move execution to a separate worker and replace local storage and quota accounting with shared service infrastructure.
+2. Add authentication, ownership checks, isolated browser containers, DNS-pinned network egress and graceful worker shutdown.
+3. Add container builds, CI and AWS deployment, and track benchmark results per release.

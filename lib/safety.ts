@@ -8,6 +8,19 @@ export function isPublicAddress(address: string) {
     return parsed.range() === "unicast";
   } catch { return false; }
 }
+
+// DNS64 can return a synthesized AAAA alongside its public A record. Only
+// accept the well-known /96 prefix with an independently checked IPv4 twin.
+export function publicDnsAnswers(answers: string[]) {
+  return answers.length > 0 && answers.every(address => {
+    if (isPublicAddress(address)) return true;
+    if (!ipaddr.IPv6.isValid(address)) return false;
+    const ip = ipaddr.IPv6.parse(address);
+    if (!ip.match(ipaddr.IPv6.parse("64:ff9b::"), 96)) return false;
+    const v4 = ip.toByteArray().slice(12).join(".");
+    return answers.includes(v4) && isPublicAddress(v4);
+  });
+}
 export function validateUrl(raw: string, domains: string[] = []) {
   const url = new URL(raw);
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
@@ -26,6 +39,6 @@ export async function assertSafeUrl(raw: string, domains: string[] = []) {
   const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true }).catch(() => {
     throw new RunError("navigation", "DNS lookup failed. Check the hostname or choose another allowed page.");
   });
-  if (!addresses.length || addresses.some(a => !isPublicAddress(a.address))) throw new RunError("domain", "DNS resolved to a private or reserved address.");
+  if (!publicDnsAnswers(addresses.map(a => a.address))) throw new RunError("domain", "DNS resolved to a private or reserved address.");
   return url;
 }

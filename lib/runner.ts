@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { navigate, observe, observedTarget, openBrowser, waitForCondition } from "./browser";
+import { navigate, observe, observedTarget, openBrowser, snapshot, waitForCondition } from "./browser";
 import { demoAction } from "./demo";
 import { decide, extractData, ModelError, ModelTimeoutError } from "./model";
 import { Evidence, evidencePolicy } from "./evidence";
-import { actionSignature, approvalReason, failureCode, RunError } from "./reliability";
+import { actionSignature, approvalReason, failureCode, pageProblem, RunError } from "./reliability";
 import { dataDir, getRun, saveRun } from "./store";
 import { terminal, type Approval, type Run, type Step } from "./types";
 import { answerSchema, parseAction } from "./validation";
 
-type Hooks = { onStep?: (step: Step) => void; onPrompt?: (approval: Approval) => void };
+type Hooks = {
+  onStep?: (step: Step) => void;
+  onPrompt?: (approval: Approval) => void;
+  onPage?: (page: import("playwright").Page) => Promise<void>;
+};
 type Control = Hooks & { abort: AbortController; close?: () => Promise<void> };
 const globals = globalThis as typeof globalThis & { browserQueue?: { waiting: string[]; active: Map<string, Control> } };
 const queue: NonNullable<typeof globals.browserQueue> = globals.browserQueue ??= { waiting: [] as string[], active: new Map<string, Control>() };
@@ -92,16 +96,18 @@ async function execute(id: string, control: Control) {
     control.close = () => session!.browser.close().catch(() => {});
     signal.throwIfAborted();
     const { page } = session;
+    await control.onPage?.(page);
     if (run.mode === "live" && run.startUrl) {
       await navigate(page, run.startUrl, run.config.allowedDomains, signal);
     }
     const evidence = new Evidence(run);
+    const policy = evidencePolicy(run.task);
     let rejectedAnswers = 0;
     const signatures: string[] = [];
     let requestedImage: Buffer | undefined;
     for (let index = 0; index < run.config.maxSteps; index++) {
       signal.throwIfAborted();
-      const observation = await observe(page, session.status, signal);
+      const observation = await observe(page, session.status, signal, run.mode === "live" && policy.kind === "price");
       signal.throwIfAborted();
       if (run.mode === "live") evidence.observe(observation);
       const action = parseAction(run.mode === "demo" ? demoAction(index, observation.elements, run.steps.find(s => s.action.tool === "extract")?.result?.output) : await decide(run, { ...observation, previousSources: evidence.snippets() }, signal, requestedImage));
@@ -113,6 +119,7 @@ async function execute(id: string, control: Control) {
       const start = Date.now();
       const step: Step = { id: randomUUID(), index: index + 1, summary: action.summary, action, durationMs: 0, createdAt: new Date().toISOString(), url: observation.url, title: observation.title };
       if (observation.issue && observation.issue !== "initial") step.pageIssue = observation.issue;
+      if (observation.retries) step.observationRetries = observation.retries;
       run.steps.push(step); await saveRun(run, "step.action");
       control.onStep?.(step);
       let accepted: ReturnType<Evidence["verify"]> | undefined;
@@ -140,8 +147,18 @@ async function execute(id: string, control: Control) {
         }
         signal.throwIfAborted();
         if (terminal(run.status)) return;
-        if (interactive && page.url() !== observation.url) {
-          throw new RunError("navigation", "The page changed before the action. Choose a new element.");
+        if (interactive) {
+          // A shop can replace a control or turn it into a different action
+          // while approval is pending, without changing the URL.
+          const current = await snapshot(page);
+          const original = observation.elements.find(el => el.id === a.elementId);
+          const next = current.elements.find(el => el.id === a.elementId);
+          if (current.url !== observation.url || !next || next.disabled ||
+              JSON.stringify(original) !== JSON.stringify(next)) {
+            throw new RunError("navigation", "The control changed before the action. Nothing was executed. Choose a current element and request fresh approval.");
+          }
+          if (pageProblem(current, session.status()) === "blocked") throw new RunError("blocked", "Access challenge detected. Choose another source.");
+          signal.throwIfAborted();
         }
         session.allowWrites(interactive);
         let output: unknown = "Action completed.";
@@ -218,7 +235,7 @@ async function execute(id: string, control: Control) {
           continue;
         }
         if (!action.args.success) {
-          if (run.mode === "live" && evidencePolicy(run.task).kind !== "ordinary") {
+          if (run.mode === "live" && policy.kind !== "ordinary") {
             throw new RunError("unverified", "The agent could not verify the requested information from accessible sources.");
           }
           run.result = action.args.result;

@@ -10,7 +10,8 @@
     "test": "tsx --test tests/*.test.ts",
     "test:browser": "tsx --test tests/browser.integration.ts",
     "test:ui": "tsx tests/ui.smoke.mts",
-    "agent": "node --import tsx cli.ts"
+    "agent": "node --import tsx cli.ts",
+    "benchmark": "node --import tsx benchmark/run.ts"
   },
   "dependencies": {
     "@next/env": "16.4.6",

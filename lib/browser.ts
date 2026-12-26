@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { pageProblem, RunError } from "./reliability";
+import { hasPrice, pageProblem, RunError } from "./reliability";
 import { chromium, errors, type Browser, type Page } from "playwright";
 import { waitSchema } from "./validation";
 import { assertSafeUrl } from "./safety";
@@ -79,6 +79,8 @@ export async function snapshot(page: Page) {
   const url = page.url();
   const info = await page.evaluate(() => ({
     title: document.title, scrollY: window.scrollY, width: innerWidth, height: innerHeight, hasBody: !!document.body,
+    busy: Array.from(document.querySelectorAll('[aria-busy="true"], [role="progressbar"]:not([aria-valuenow])'))
+      .some(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible") || undefined,
   }));
   const tree = info.hasBody ? await page.ariaSnapshotJSON({ mode: "ai", boxes: true, timeout: 3000 }) as AriaNode[] : [];
   const controls: { node: AriaNode; visible: boolean }[] = [];
@@ -117,7 +119,7 @@ export async function snapshot(page: Page) {
   }));
   const text = visibleText.concat(otherText).join("\n").slice(0, 10000);
   if (url !== page.url()) throw new RunError("navigation", "The page changed during observation.");
-  return { url, title: info.title, scrollY: info.scrollY, elements, text,
+  return { url, title: info.title, scrollY: info.scrollY, elements, text, busy: info.busy,
     headings: headings.sort(visibleFirst).slice(0, 12).map(h => h.name) };
 }
 
@@ -175,19 +177,23 @@ export async function navigate(page: Page, url: string, domains: string[], signa
   }
 }
 
-export async function observe(page: Page, status: () => number | undefined, signal: AbortSignal) {
+export async function observe(page: Page, status: () => number | undefined, signal: AbortSignal, expectPrice = false) {
+  const delays = [250, 500, 1000, 1500];
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
       const observation = await snapshot(page);
       const issue = pageProblem(observation, status());
-      if (issue !== "blank" || attempt > 0) return { ...observation, issue };
+      // Storefronts can render a full header long before the product grid.
+      const pending = issue === "blank" || issue === "loading" ||
+        (!issue && expectPrice && !hasPrice(observation.text) && attempt < 3);
+      if (!pending || attempt === delays.length) return { ...observation, issue, retries: attempt };
     } catch (error) {
       const navigating = error instanceof RunError && error.code === "navigation" ||
         error instanceof Error && /Execution context was destroyed|Cannot find context with specified id/.test(error.message);
-      if (attempt || !navigating) throw error;
+      if (attempt === delays.length || !navigating) throw error;
     }
     // Let asynchronous content render without reloading the URL or submitting again.
-    await delay(700, undefined, { signal });
+    await delay(delays[attempt], undefined, { signal });
   }
 }

@@ -1,8 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isPublicAddress, validateUrl } from "../lib/safety";
+import { isPublicAddress, publicDnsAnswers, validateUrl } from "../lib/safety";
 import { createRunSchema, parseAction } from "../lib/validation";
 import { DEMO_TASK } from "../lib/types";
+
+test("DNS64 accepts only matching public IPv4 twins and rejects mixed answers", () => {
+  assert.ok(publicDnsAnswers(["8.8.8.8", "64:ff9b::808:808"]));
+  for (const answers of [[], ["64:ff9b::808:808"], ["8.8.4.4", "64:ff9b::808:808"],
+    ["8.8.8.8", "64:ff9b:1::808:808"], ["8.8.8.8", "127.0.0.1"],
+    ["8.8.8.8", "64:ff9b::7f00:1"], ["169.254.169.254", "64:ff9b::a9fe:a9fe"]]) {
+    assert.equal(publicDnsAnswers(answers), false);
+  }
+});
 
 test("blocks private, metadata, mapped IPv6 and reserved addresses", () => {
   for (const address of ["127.0.0.1", "10.0.0.1", "172.16.1.1", "192.168.0.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "224.0.0.1"]) assert.equal(isPublicAddress(address), false, address);

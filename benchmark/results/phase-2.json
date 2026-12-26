@@ -1,0 +1,235 @@
+{
+  "startedAt": "2026-12-26T12:20:01.872Z",
+  "model": "gemini-3.5-flash-lite",
+  "summary": {
+    "tasks": 16,
+    "passed": 14,
+    "successPercent": 87.5,
+    "medianSuccessfulSteps": 1,
+    "medianElapsedMs": 5801.5,
+    "medianTokens": 2683,
+    "totalTokens": 61899,
+    "failures": {
+      "model": 2
+    }
+  },
+  "remaining": [],
+  "live": {
+    "tasks": 12,
+    "passed": 11,
+    "successPercent": 91.66666666666667,
+    "medianSuccessfulSteps": 1,
+    "medianElapsedMs": 5329.5,
+    "medianTokens": 2084,
+    "totalTokens": 48667,
+    "failures": {
+      "model": 1
+    }
+  },
+  "fixture": {
+    "tasks": 4,
+    "passed": 3,
+    "successPercent": 75,
+    "medianSuccessfulSteps": 3,
+    "medianElapsedMs": 8495,
+    "medianTokens": 3363,
+    "totalTokens": 13232,
+    "failures": {
+      "model": 1
+    }
+  },
+  "rows": [
+    {
+      "id": "example-heading",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1187,
+      "elapsedMs": 2160,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "books-first",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 5665,
+      "elapsedMs": 5237,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "quotes-js",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1485,
+      "elapsedMs": 4568,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "countries",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 6964,
+      "elapsedMs": 3261,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "selenium",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1330,
+      "elapsedMs": 2039,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "search-results",
+      "difficulty": "easy",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 3935,
+      "elapsedMs": 6163,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "laptop-model",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 11090,
+      "elapsedMs": 3264,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "book-price",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1873,
+      "elapsedMs": 5847,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "rupee-price",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 2225,
+      "elapsedMs": 5422,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "js-price",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1943,
+      "elapsedMs": 5756,
+      "observationRetries": 2,
+      "stepErrors": 0
+    },
+    {
+      "id": "grid-price",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 2,
+      "tokens": 9039,
+      "elapsedMs": 8833,
+      "observationRetries": 0,
+      "stepErrors": 1
+    },
+    {
+      "id": "scroll-grid",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": false,
+      "failure": "model",
+      "steps": 1,
+      "tokens": 1931,
+      "elapsedMs": 8692,
+      "observationRetries": 0,
+      "stepErrors": 1
+    },
+    {
+      "id": "catalog-search",
+      "difficulty": "medium",
+      "site": "fixture",
+      "passed": true,
+      "failure": null,
+      "steps": 3,
+      "tokens": 2972,
+      "elapsedMs": 8448,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "approved-form",
+      "difficulty": "medium",
+      "site": "fixture",
+      "passed": true,
+      "failure": null,
+      "steps": 4,
+      "tokens": 4112,
+      "elapsedMs": 13792,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "three-shops",
+      "difficulty": "hard",
+      "site": "fixture",
+      "passed": true,
+      "failure": null,
+      "steps": 3,
+      "tokens": 3754,
+      "elapsedMs": 6426,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "delayed-variant",
+      "difficulty": "hard",
+      "site": "fixture",
+      "passed": false,
+      "failure": "model",
+      "steps": 2,
+      "tokens": 2394,
+      "elapsedMs": 8542,
+      "observationRetries": 3,
+      "stepErrors": 0
+    }
+  ]
+}

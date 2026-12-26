@@ -1,0 +1,61 @@
+{
+  "startedAt": "2026-12-26T12:23:37.930Z",
+  "model": "gemini-3.5-flash-lite",
+  "summary": {
+    "tasks": 2,
+    "passed": 2,
+    "successPercent": 100,
+    "medianSuccessfulSteps": 2,
+    "medianElapsedMs": 6646.5,
+    "medianTokens": 2983.5,
+    "totalTokens": 5967,
+    "failures": {}
+  },
+  "remaining": [],
+  "live": {
+    "tasks": 1,
+    "passed": 1,
+    "successPercent": 100,
+    "medianSuccessfulSteps": 1,
+    "medianElapsedMs": 6669,
+    "medianTokens": 1944,
+    "totalTokens": 1944,
+    "failures": {}
+  },
+  "fixture": {
+    "tasks": 1,
+    "passed": 1,
+    "successPercent": 100,
+    "medianSuccessfulSteps": 3,
+    "medianElapsedMs": 6624,
+    "medianTokens": 4023,
+    "totalTokens": 4023,
+    "failures": {}
+  },
+  "rows": [
+    {
+      "id": "scroll-grid",
+      "difficulty": "medium",
+      "site": "live",
+      "passed": true,
+      "failure": null,
+      "steps": 1,
+      "tokens": 1944,
+      "elapsedMs": 6669,
+      "observationRetries": 0,
+      "stepErrors": 0
+    },
+    {
+      "id": "delayed-variant",
+      "difficulty": "hard",
+      "site": "fixture",
+      "passed": true,
+      "failure": null,
+      "steps": 3,
+      "tokens": 4023,
+      "elapsedMs": 6624,
+      "observationRetries": 3,
+      "stepErrors": 0
+    }
+  ]
+}
