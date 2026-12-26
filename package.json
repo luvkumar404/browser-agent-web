@@ -9,9 +9,11 @@
     "lint": "eslint",
     "test": "tsx --test tests/*.test.ts",
     "test:browser": "tsx --test tests/browser.integration.ts",
-    "test:ui": "tsx tests/ui.smoke.mts"
+    "test:ui": "tsx tests/ui.smoke.mts",
+    "agent": "node --import tsx cli.ts"
   },
   "dependencies": {
+    "@next/env": "16.4.6",
     "ipaddr.js": "^2.5.0",
     "next": "16.4.6",
     "playwright": "^1.65.1",

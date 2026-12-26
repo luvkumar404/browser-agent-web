@@ -40,6 +40,45 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: "artifacts/workspace-mobile.png", fullPage: true });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile page must not overflow horizontally");
+
+  // Simulate a live run without contacting the provider or consuming credits.
+  const run = {
+    id: "timeout-test", mode: "live", status: "queued", config: { maxSteps: 25 },
+    task: "Find the most recent article about web in MDN", steps: [], approvals: [], tokensIn: 0, tokensOut: 0,
+  };
+  const failureReason = "Gemini (test) did not respond within 90 seconds.";
+  await page.route("**/api/runs", route => route.fulfill({
+    json: route.request().method() === "POST" ? run : [],
+  }));
+  await page.route("**/api/runs/timeout-test/events", route => route.fulfill({
+    contentType: "text/event-stream",
+    body: `event: snapshot\ndata: ${JSON.stringify({ ...run, status: "timed_out", failureReason })}\n\n`,
+  }));
+  const warning = page.waitForEvent("console", message => message.type() === "warning" && message.text().includes(failureReason));
+  await page.getByRole("button", { name: "Live agent", exact: true }).click();
+  await page.getByLabel("Task instruction").fill(run.task);
+  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  const inspector = page.getByRole("region", { name: "Run inspector" });
+  await inspector.getByText("Timed out", { exact: true }).waitFor();
+  assert.equal(await inspector.getByRole("alert").innerText(), failureReason);
+  assert.equal(await inspector.getByText("Waiting for a page…").count(), 0);
+  await warning;
+
+  const question = { id: "city", kind: "clarification", decision: "pending", prompt: "Which city?", expiresAt: new Date(Date.now() + 60000).toISOString() };
+  await page.route("**/api/runs/timeout-test/events", route => route.fulfill({
+    contentType: "text/event-stream",
+    body: `event: snapshot\ndata: ${JSON.stringify({ ...run, status: "awaiting_approval", approvals: [question] })}\n\n`,
+  }));
+  await page.route("**/api/runs/timeout-test/approvals/city", route => route.fulfill({
+    json: { ...run, status: "succeeded", result: "Received" },
+  }));
+  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await inspector.getByLabel("Your reply").fill("Delhi");
+  assert.equal(await inspector.getByText("Approve action").count(), 0);
+  const reply = page.waitForRequest(request => request.url().endsWith("/approvals/city"));
+  await inspector.getByRole("button", { name: "Send reply" }).click();
+  assert.deepEqual((await reply).postDataJSON(), { decision: "approved", answer: "Delhi" });
+  await inspector.getByText("Completed", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log("UI smoke passed: task creation, SSE updates, approval, results, JSON download, history replay, screenshot delivery, and mobile layout.");
   console.log("Screenshots saved to artifacts/workspace-{desktop,result,mobile}.png");

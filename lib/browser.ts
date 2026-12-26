@@ -1,4 +1,5 @@
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, errors, type Browser, type Page } from "playwright";
+import { waitSchema } from "./validation";
 import { assertSafeUrl } from "./safety";
 import { DEMO_URL, demoHtml } from "./demo";
 import type { Run } from "./types";
@@ -39,18 +40,91 @@ export async function openBrowser(run: Run) {
   } catch (error) { await browser.close(); throw error; }
 }
 
+type AriaNode = {
+  role: string; name?: string; placeholder?: string; text?: string; ref?: string; url?: string;
+  box?: { x: number; y: number; width: number; height: number };
+  children?: (AriaNode | string)[];
+  disabled?: boolean; checked?: boolean | "mixed"; expanded?: boolean;
+};
+const interactiveRoles = new Set([
+  "button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox",
+  "switch", "spinbutton", "slider", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem",
+]);
+
 export async function snapshot(page: Page) {
-  const content = await page.evaluate(() => {
-    document.querySelectorAll("[data-agent-id]").forEach(el => el.removeAttribute("data-agent-id"));
-    const elements = [...document.querySelectorAll("a[href],button,input,textarea,select,[role=button],[role=link]")]
-      .filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; })
-      .sort((a, b) => { const ar = a.getBoundingClientRect(); const br = b.getBoundingClientRect(); return (ar.top >= 0 && ar.top < innerHeight ? 0 : 1) - (br.top >= 0 && br.top < innerHeight ? 0 : 1); })
-      .slice(0, 100).map((el, i) => {
-        el.setAttribute("data-agent-id", String(i + 1));
-        return { id: i + 1, tag: el.tagName.toLowerCase(), name: (el.getAttribute("aria-label") || el.textContent || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim().replace(/\s+/g, " ").slice(0, 150), type: el.getAttribute("type"), href: el.getAttribute("href"), options: el instanceof HTMLSelectElement ? [...el.options].map(o => ({ value: o.value, label: o.label })) : undefined };
-      });
-    // Form values are deliberately omitted from observations.
-    return { elements, text: document.body.innerText.slice(0, 10000), scrollY: window.scrollY };
-  });
-  return { url: page.url(), title: await page.title(), ...content };
+  // A form submission can replace the document before the new body is attached.
+  try {
+    const ready = await page.waitForFunction(
+      () => document.body !== null || document.contentType !== "text/html",
+      undefined, { timeout: 3000 },
+    );
+    await ready.dispose();
+  } catch (error) {
+    if (!(error instanceof errors.TimeoutError)) throw error;
+  }
+
+  const info = await page.evaluate(() => ({
+    title: document.title, scrollY: window.scrollY, width: innerWidth, height: innerHeight, hasBody: !!document.body,
+  }));
+  const tree = info.hasBody ? await page.ariaSnapshotJSON({ mode: "ai", boxes: true, timeout: 3000 }) as AriaNode[] : [];
+  const controls: { node: AriaNode; visible: boolean }[] = [];
+  const headings: { name: string; visible: boolean }[] = [];
+  const visibleText: string[] = [];
+  const otherText: string[] = [];
+  function visit(item: AriaNode | string, inViewport: boolean) {
+    if (typeof item === "string") {
+      (inViewport ? visibleText : otherText).push(item);
+      return;
+    }
+    const { role, box, name, ref, children } = item;
+    if (role === "iframe") return;
+    const visible = box ? box.x < info.width && box.y < info.height &&
+      box.x + box.width > 0 && box.y + box.height > 0 : inViewport;
+    if (role === "heading" && name) headings.push({ name: name.slice(0, 150), visible });
+    if (interactiveRoles.has(role) && ref && /^e[1-9]\d*$/.test(ref) && box?.width && box.height) {
+      controls.push({ node: item, visible });
+    }
+    // Playwright includes current form values in the text/children of editable nodes.
+    if (["textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider"].includes(role)) return;
+    if (children?.length) {
+      for (const child of children) visit(child, visible);
+    } else if (item.text || name) {
+      visit(item.text || name!, visible);
+    }
+  }
+  for (const node of tree) visit(node, true);
+  const visibleFirst = (a: { visible: boolean }, b: { visible: boolean }) => Number(b.visible) - Number(a.visible);
+  const elements = controls.sort(visibleFirst).slice(0, 100).map(({ node }) => ({
+    id: Number(node.ref!.slice(1)), role: node.role,
+    name: (node.name || node.placeholder || "").slice(0, 150),
+    href: node.url?.slice(0, 2048), disabled: node.disabled, checked: node.checked, expanded: node.expanded,
+    options: node.children?.filter((n): n is AriaNode => typeof n !== "string" && n.role === "option")
+      .slice(0, 50).map(n => n.name?.slice(0, 100)),
+  }));
+  const text = visibleText.concat(otherText).join("\n").slice(0, 10000);
+  return { url: page.url(), title: info.title, scrollY: info.scrollY, elements, text,
+    headings: headings.sort(visibleFirst).slice(0, 12).map(h => h.name) };
+}
+
+export function observedTarget(page: Page, ids: Set<number>, id: number) {
+  if (!ids.has(id)) throw new Error("Element is absent from the current observation. Choose a current ID.");
+  return page.getByRef(`e${id}`);
+}
+
+export async function waitForCondition(page: Page, args: unknown, ids: Set<number>) {
+  const condition = waitSchema.parse(args);
+  const timeout = condition.timeoutMs ?? 5000;
+  if (condition.condition === "navigation") {
+    const from = page.url();
+    const to = condition.url && new URL(condition.url).href;
+    await page.waitForURL(url => to ? url.href === to : url.href !== from, { timeout, waitUntil: "domcontentloaded" });
+    return;
+  }
+  if (condition.condition === "element") {
+    const locator = "elementId" in condition ? observedTarget(page, ids, condition.elementId)
+      : page.getByRole(condition.role, { name: condition.name });
+    await locator.filter({ visible: true }).first().waitFor({ state: "visible", timeout });
+    return;
+  }
+  await page.getByText(condition.text).filter({ visible: true }).first().waitFor({ state: "visible", timeout });
 }
