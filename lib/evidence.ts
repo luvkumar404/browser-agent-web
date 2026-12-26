@@ -41,6 +41,24 @@ function reject(message: string): never {
 
 // Match a complete money token so ₹12 cannot be cited from a page showing ₹120.
 const money = /(?:₹|INR|Rs\.?|USD|US\$|\$|€|EUR|£|GBP)\s*(?:\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d|[.,]\d)/gi;
+const capacity = /\b(\d+)\s*([gt]b)\b/gi;
+const variantWords = (text: string): string[] =>
+  normalize(text).toLowerCase().replace(capacity, "$1$2").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// Prefer a price near the requested item over a cart total or the first
+// unrelated promotion. The chosen excerpt is still subject to verification.
+function relevantPrice(text: string, task: string) {
+  const terms = new Set(variantWords(task).filter(word => word.length >= 3));
+  let best = -1, score = -1;
+  for (const match of text.matchAll(money)) {
+    if (!/[1-9]/.test(match[0])) continue;
+    const offset = match.index!;
+    const nearby = new Set(variantWords(text.slice(Math.max(0, offset - 80), offset + 80)));
+    const value = [...nearby].filter(word => terms.has(word)).length;
+    if (value > score) { best = offset; score = value; }
+  }
+  return best;
+}
 function offerFrom(c: Citation, source: Source, task: string, text: string) {
   const product = normalize(c.product || "");
   const price = normalize(c.price || "");
@@ -60,15 +78,17 @@ function offerFrom(c: Citation, source: Source, task: string, text: string) {
   if (/^\s*(?:\/\s*(?:mo|month|week)|per month|monthly|EMI)/i.test(after) || /(?:EMI|trade[ -]?in|save|discount)\s*(?:from|of|up to)?\s*$/i.test(before)) {
     reject("Use the full purchase price rather than instalments or discounts.");
   }
-  const productWords: string[] = product.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const taskWords = new Set(normalize(task).toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  const productWords = variantWords(product);
+  const taskWords = new Set(variantWords(task));
+  const sizes = [...taskWords].filter(w => /^\d+[gt]b$/.test(w));
+  if (sizes.length === 1 && !productWords.includes(sizes[0])) reject("Check the requested storage capacity in the quoted product.");
   const variants = ["pro", "max", "mini", "plus", "ultra", "lite"];
   if (!productWords.some(word => /\p{L}/u.test(word) && word.length >= 2 && !variants.includes(word) && taskWords.has(word))) {
     reject("The quoted product does not match the requested item.");
   }
   const modelNumbers = [...taskWords].filter(w => /^\d{2,}$/.test(w));
   if (modelNumbers.length === 1 && !productWords.includes(modelNumbers[0])) reject("Check the requested model number.");
-  if (modelNumbers.length === 1) {
+  if (modelNumbers.length === 1 || sizes.length === 1) {
     const suffix = text.slice(offset + position + product.length, offset + position + product.length + 20);
     if (variants.some(v => taskWords.has(v) !== productWords.includes(v)) ||
         /^\s+(?:pro|max|mini|plus|ultra|lite|case|cover|charger)\b/i.test(suffix)) {
@@ -111,7 +131,7 @@ export class Evidence {
     const excerpts = new Map<string, string>();
     for (const page of this.pages.slice().reverse()) {
       if (excerpts.has(page.url) || page.url.length > 500) continue;
-      const index = policy.kind === "price" ? page.text.search(money) : 0;
+      const index = policy.kind === "price" ? relevantPrice(page.text, this.run.task) : 0;
       if (index >= 0) excerpts.set(page.url, page.text.slice(Math.max(0, index - 140), index + 140));
       if (excerpts.size === 4) break;
     }

@@ -305,3 +305,69 @@ test("a live run compares observed prices across two intercepted Chromium pages"
   assert.match((run.result as { summary: string }).summary, /₹125,000/);
   assert.equal(JSON.parse(requests[2]).observation.previousSources.length, 2);
 });
+
+test("late shopping grids settle without reloading, and cancellation interrupts polling", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  let requests = 0;
+  await page.route("**/*", route => {
+    requests++;
+    return route.fulfill({ contentType: "text/html", body: `
+      <nav>Store</nav><main aria-busy="true">Loading products...</main>
+      <script>setTimeout(() => document.querySelector("main").outerHTML="<article>Canvas bag $24</article>", 950)</script>` });
+  });
+  await page.goto("https://example.com/");
+  const result = await observe(page, () => 200, new AbortController().signal, true);
+  assert.match(result.text, /Canvas bag/);
+  assert.ok(result.retries > 0);
+  assert.equal(result.issue, undefined);
+  assert.equal(requests, 1);
+
+  await page.setContent('<main>Store navigation</main><script>setTimeout(()=>document.body.innerText="Blue Top Rs. 500", 400)</script>');
+  const prices = await observe(page, () => 200, new AbortController().signal, true);
+  assert.match(prices.text, /Blue Top/);
+  await page.setContent('<main aria-busy="true">Loading products...</main>');
+  const blocked = await observe(page, () => 403, new AbortController().signal, true);
+  assert.equal(blocked.issue, "blocked");
+  assert.equal(blocked.retries, 0);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 100);
+  await assert.rejects(observe(page, () => 200, controller.signal), { name: "AbortError" });
+  assert.equal(requests, 1);
+});
+
+test("a same-URL control change during approval forces a new decision without clicking", async t => {
+  const { runNow } = await import("../lib/runner");
+  const { createRun } = await import("../lib/create-run");
+  const r = createRun({ task: "Check a shopping catalog", startUrl: "https://8.8.8.8/", config: { maxSteps: 2 } });
+  await initialize();
+  await saveRun(r, "run.queued");
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const input = JSON.parse(String(init.body)).messages[1].content;
+    requests.push(input);
+    const button = JSON.parse(input).observation.elements[0];
+    const action = requests.length === 1 ? { tool: "click", args: { elementId: button.id } }
+      : { tool: "finish", args: { result: button.name, success: true } };
+    return Response.json({ usage: { prompt_tokens: 100, completion_tokens: 50 }, choices: [{ message: { tool_calls: [
+      { function: { name: "browser_action", arguments: JSON.stringify({ ...action, summary: "Inspect control" }) } },
+    ] } }] });
+  });
+  let page: import("playwright").Page;
+  await runNow(r.id, {
+    async onPage(p) {
+      page = p;
+      await page.route("**/*", route => route.fulfill({ contentType: "text/html",
+        body: '<button onclick="this.textContent=\'Clicked\'">Show details</button>' }));
+    },
+    onPrompt(approval) {
+      void page.locator("button").evaluate(el => { el.textContent = "Buy now"; })
+        .then(() => decideApproval(r, approval.id, "approved"));
+    },
+  });
+  assert.equal(r.approvals.length, 1);
+  assert.equal(r.steps[0].result?.code, "navigation");
+  assert.match(requests[1], /fresh approval/);
+  assert.equal(r.result, "Buy now");
+});

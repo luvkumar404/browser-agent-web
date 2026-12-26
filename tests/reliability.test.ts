@@ -115,3 +115,26 @@ test("article citations require matching text, date and a real link even when th
   assert.throws(() => evidence.verify({ ...story, date: "January 2024" }, undefined), /must match/);
   assert.throws(() => evidence.verify({ ...story, link: url + "invented/" }, undefined), /must match/);
 });
+
+test("shopping evidence favors relevant offers and keeps model and capacity checks independent", () => {
+  const e = new Evidence(createRun({ task: "Find the price of iPhone 17 Pro 256 GB" }));
+  const offer = { ...first, product: "iPhone 17 Pro 256GB", quote: "iPhone 17 Pro 256GB ₹1,34,900" };
+  const other = { ...first, product: "iPhone 17 Pro 128GB", quote: "iPhone 17 Pro 128GB ₹1,34,900" };
+  const wrongModel = { ...first, product: "iPhone 16 Pro 256GB", quote: "iPhone 16 Pro 256GB ₹1,34,900" };
+  const text = ["Cart total ₹0", "Speaker ₹500", "Other products ".repeat(30), offer.quote, other.quote, wrongModel.quote].join("\n");
+  e.observe({ url: first.url, title: "Shop", text });
+  assert.ok(e.snippets()?.[0].quote.includes(offer.quote));
+  assert.throws(() => e.verify({}, [other]), /capacity/);
+  assert.throws(() => e.verify({}, [wrongModel]), /model number/);
+  assert.equal(e.verify({}, [offer]).sources?.[0].quote, offer.quote);
+});
+
+test("unsettled storefronts are not evidence and challenges take precedence", () => {
+  const page = { url: first.url, title: "Store", text: "Cart $0.00\nEnable JavaScript to see products" };
+  assert.equal(pageProblem(page), "loading");
+  assert.equal(pageProblem({ ...page, text: page.text + "\nProduct $25" }), undefined);
+  assert.equal(pageProblem({ ...page, busy: true, text: "Verify you are human" }), "blocked");
+  const evidence = observed(second);
+  evidence.observe({ ...page, text: first.quote, issue: "loading" });
+  assert.throws(() => evidence.verify({}, [first, second]), /citation/);
+});

@@ -6,7 +6,7 @@ export type Source = { url: string; title: string; quote: string };
 export type Step = {
   id: string; index: number; summary: string; action: Action;
   result?: { success: boolean; output?: unknown; error?: string; code?: FailureCode };
-  attempts?: number; pageIssue?: string; screenshotUrl?: string; url?: string; title?: string;
+  attempts?: number; observationRetries?: number; pageIssue?: string; screenshotUrl?: string; url?: string; title?: string;
   durationMs: number; createdAt: string;
 };
 export type Approval = { id: string; stepId: string; prompt: string; kind?: "approval" | "clarification"; answer?: string; decision: "pending" | "approved" | "rejected" | "expired"; expiresAt: string };

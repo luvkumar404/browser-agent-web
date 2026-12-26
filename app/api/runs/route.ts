@@ -1,7 +1,7 @@
 import { createRun } from "@/lib/create-run";
-import { listRuns, saveRun } from "@/lib/store";
+import { admitRun, listRuns } from "@/lib/store";
 import { enqueue } from "@/lib/runner";
-import { terminal } from "@/lib/types";
+import { AdmissionError, runIdentity } from "@/lib/run-limits";
 import { apiError, readJson } from "@/lib/http";
 
 export const runtime = "nodejs";
@@ -11,12 +11,16 @@ export async function GET() {
 }
 export async function POST(request: Request) {
   try {
+    const caller = runIdentity(request.headers);
     const run = createRun(await readJson(request));
     if (run.mode === "live" && !process.env.GEMINI_API_KEY) return apiError(new Error("Add GEMINI_API_KEY to .env.local and restart the server, or try the guided demo."), 503);
-    const runs = await listRuns();
-    if (runs.filter(r => !terminal(r.status)).length >= 10) return apiError(new Error("The local queue is full. Wait for a run to finish."), 429);
-    if (runs.filter(r => Date.now() - Date.parse(r.createdAt) < 86400000).length >= 50) return apiError(new Error("The local daily limit of 50 runs has been reached."), 429);
-    await saveRun(run, "run.queued"); enqueue(run.id);
+    await admitRun(run, caller);
+    enqueue(run.id);
     return Response.json(run, { status: 201 });
-  } catch (error) { return apiError(error); }
+  } catch (error) {
+    if (!(error instanceof AdmissionError)) return apiError(error);
+    const response = apiError(error, error.status);
+    if (error.retryAfter) response.headers.set("Retry-After", String(error.retryAfter));
+    return response;
+  }
 }

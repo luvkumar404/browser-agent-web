@@ -108,3 +108,23 @@ test("large MDN observations keep article text and visible links within the rema
   assert.deepEqual(action.args.fields, ["title", "date", "url"]);
   assert.equal(page.elements.length, 100);
 });
+
+test("action schema describes structured citations and normalizes double-escaped quotes", async t => {
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const tool = JSON.parse(String(init.body)).tools[0].function;
+    const properties = tool.parameters.properties.args.properties;
+    assert.equal(properties.sources.type, "array");
+    assert.deepEqual(properties.sources.items.required, ["url", "quote", "product", "price"]);
+    assert.equal(properties.elementId.type, "integer");
+    assert.equal(properties.success.type, "boolean");
+    assert.ok(Buffer.byteLength(JSON.stringify(tool)) < 2500);
+    const action = { tool: "finish", args: { result: "Blue Top", success: true, sources: [
+      { url: "https://example.com/", quote: "Blue Top\\nRs. 500" },
+    ] }, summary: "Read item" };
+    return Response.json({ choices: [{ message: { tool_calls: [{ function: {
+      name: "browser_action", arguments: JSON.stringify(action),
+    } }] } }] });
+  });
+  const action = await decide({ ...run(), task: "Find the price of Blue Top" }, {}, new AbortController().signal);
+  assert.deepEqual(action.args.sources, [{ url: "https://example.com/", quote: "Blue Top Rs. 500" }]);
+});

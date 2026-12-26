@@ -14,7 +14,7 @@ export function failureCode(error: unknown): FailureCode {
 
 type PageContent = { url: string; text: string; title: string; scrollY: number };
 
-export function pageProblem(page: Pick<PageContent, "url" | "title" | "text">, status?: number) {
+export function pageProblem(page: Pick<PageContent, "url" | "title" | "text"> & { busy?: boolean }, status?: number) {
   if (page.url === "about:blank") return "initial";
   if (status && [401, 403, 429].includes(status)) return "blocked";
   if (status && status >= 400) return "http_error";
@@ -23,7 +23,13 @@ export function pageProblem(page: Pick<PageContent, "url" | "title" | "text">, s
   if (/^(access denied|just a moment|robot check|captcha|verify you are human|attention required)/i.test(page.title.trim()) ||
       /verify (?:that )?you('re| are) (?:a )?human|unusual traffic from your computer network|complete the captcha|press and hold to confirm|are you a robot\?/i.test(text.slice(0, 1000))) return "blocked";
   if (!text || /^(?:loading|please wait)[\s.…]*$/i.test(text)) return "blank";
+  if (page.busy || /^(?:loading(?: (?:products|prices|results|items))?|fetching (?:products|prices|results)|please wait)[\s.…]*$/im.test(text) ||
+      (/enable javascript to (?:see|view|load) products/i.test(text) && !hasPrice(text))) return "loading";
   return undefined;
+}
+
+export function hasPrice(text: string) {
+  return /(?:₹|INR|Rs\.?|USD|\$|€|EUR|£|GBP)\s*[\d.,]*[1-9]/i.test(text);
 }
 
 // Only identical actions without observable progress count towards a loop.
