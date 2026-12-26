@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide } from "../lib/model";
+import { decide, ModelTimeoutError } from "../lib/model";
 import type { Run } from "../lib/types";
 
 const run = (): Run => ({ id: "test", task: "Read example.com", mode: "live", status: "running", config: { maxSteps: 25, allowedDomains: [], tokenBudget: 30000, timeoutMs: 300000 }, steps: [], approvals: [], events: [], tokensIn: 0, tokensOut: 0, createdAt: new Date().toISOString() });
@@ -40,4 +40,71 @@ test("multiple or missing tool calls fail safely", async () => {
   globalThis.fetch = async () => Response.json({ choices: [{ message: { tool_calls: [] } }] });
   try { await assert.rejects(decide(run(), {}, new AbortController().signal), /exactly one/); }
   finally { globalThis.fetch = original; }
+});
+
+test("Gemini 3 uses low reasoning and retries a temporary outage once", async t => {
+  const original = process.env.GEMINI_MODEL;
+  process.env.GEMINI_MODEL = "gemini-3.5-flash";
+  t.after(() => {
+    if (original === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = original;
+  });
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  request.mock.mockImplementationOnce(async () => Response.json({
+    choices: [{ message: { tool_calls: [{ function: {
+      name: "browser_action",
+      arguments: JSON.stringify({ tool: "navigate", args: { url: "https://developer.mozilla.org/en-US/blog/" }, summary: "Visit MDN" }),
+    } }] } }],
+  }), 1);
+  const action = await decide(run(), {}, new AbortController().signal);
+  assert.equal(action.tool, "navigate");
+  assert.equal(request.mock.callCount(), 2);
+  const [first, second] = request.mock.calls.map(call => call.arguments[1]);
+  assert.equal(JSON.parse(String(first?.body)).reasoning_effort, "low");
+  assert.equal(first?.signal, second?.signal);
+});
+
+test("provider errors give actionable diagnostics without echoing response bodies", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => new Response("sensitive text", { status: 404 }));
+  await assert.rejects(decide(run(), {}, new AbortController().signal), (e: Error) => {
+    assert.match(e.message, /HTTP 404.*GEMINI_MODEL.*GEMINI_BASE_URL/);
+    assert.doesNotMatch(e.message, /sensitive text/);
+    return true;
+  });
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test("request timeouts and user cancellation stay distinct", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(globalThis, "fetch", (_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+  }));
+  const control = new AbortController();
+  const pending = decide(run(), {}, control.signal);
+  t.mock.timers.tick(90_000);
+  await assert.rejects(pending, ModelTimeoutError);
+  const cancelled = decide(run(), {}, control.signal);
+  control.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+});
+
+test("large MDN observations keep article text and visible links within the remaining budget", async t => {
+  const r = run();
+  r.tokensIn = 4258;
+  const page = { text: "Article title and date ".repeat(400), elements: Array.from({ length: 100 }, (_, id) => ({ id, name: "link ".repeat(29) })) };
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const { messages, max_completion_tokens } = JSON.parse(String(init.body));
+    const { observation } = JSON.parse(messages[1].content);
+    assert.ok(Buffer.byteLength(JSON.stringify(messages)) + 2500 + max_completion_tokens <= r.config.tokenBudget - r.tokensIn);
+    assert.equal(observation.truncated, true);
+    assert.equal(observation.text, page.text);
+    assert.deepEqual(observation.elements[0], page.elements[0]);
+    return Response.json({ choices: [{ message: { tool_calls: [{ function: {
+      name: "browser_action",
+      arguments: JSON.stringify({ tool: "extract", args: { fields: '["title","date","url"]' }, summary: "Read article details" }),
+    } }] } }] });
+  });
+  const action = await decide(r, page, new AbortController().signal);
+  assert.deepEqual(action.args.fields, ["title", "date", "url"]);
+  assert.equal(page.elements.length, 100);
 });

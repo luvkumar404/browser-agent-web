@@ -6,11 +6,11 @@ export type Step = {
   screenshotUrl?: string; url?: string; title?: string;
   durationMs: number; createdAt: string;
 };
-export type Approval = { id: string; stepId: string; prompt: string; decision: "pending" | "approved" | "rejected" | "expired"; expiresAt: string };
+export type Approval = { id: string; stepId: string; prompt: string; kind?: "approval" | "clarification"; answer?: string; decision: "pending" | "approved" | "rejected" | "expired"; expiresAt: string };
 export type RunEvent = { id: number; type: string; at: string };
 export type Run = {
   id: string; task: string; startUrl?: string; mode: "demo" | "live"; status: RunStatus;
-  config: { maxSteps: number; allowedDomains: string[]; tokenBudget: number; timeoutMs: number };
+  config: { vision?: boolean; maxSteps: number; allowedDomains: string[]; tokenBudget: number; timeoutMs: number };
   steps: Step[]; approvals: Approval[]; events: RunEvent[]; result?: unknown; failureReason?: string;
   tokensIn: number; tokensOut: number; createdAt: string; startedAt?: string; finishedAt?: string;
 };
