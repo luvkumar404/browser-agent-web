@@ -34,6 +34,8 @@ export default function Home() {
   const [startUrl, setStartUrl] = useState("");
   const [maxSteps, setMaxSteps] = useState(25);
   const [vision, setVision] = useState(false);
+  const [approvalSeconds, setApprovalSeconds] = useState(60);
+  const validApprovalTimeout = Number.isInteger(approvalSeconds) && approvalSeconds >= 5 && approvalSeconds <= 300;
   const [domains, setDomains] = useState("");
   const [settings, setSettings] = useState(false);
   const [pending, setPending] = useState(false);
@@ -82,15 +84,20 @@ export default function Home() {
     return () => { document.body.style.overflow = overflow; document.removeEventListener("keydown", trapFocus); };
   }, [settings]);
   async function create(event: FormEvent) {
-    event.preventDefault(); setPending(true); setError(""); setNotice("");
+    event.preventDefault();
+    if (!validApprovalTimeout) {
+      setError("Choose a whole number from 5 to 300 seconds for the approval timeout in Run settings.");
+      return;
+    }
+    setPending(true); setError(""); setNotice("");
     try {
-      const next = await api<Run>("/api/runs", { task, mode, ...(mode === "live" && startUrl ? { startUrl } : {}), config: { maxSteps, vision: mode === "live" && vision, allowedDomains: domains.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } });
+      const next = await api<Run>("/api/runs", { task, mode, ...(mode === "live" && startUrl ? { startUrl } : {}), config: { maxSteps, approvalTimeoutMs: approvalSeconds * 1000, vision: mode === "live" && vision, allowedDomains: domains.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } });
       setRun(next); setVision(false); setSelected(null); setTab("browser"); void refreshHistory();
     } catch (e) { setError(e instanceof Error ? e.message : "Could not start the run."); }
     finally { setPending(false); }
   }
   async function openRun(id: string) {
-    try { const next = await api<Run>(`/api/runs/${id}`); setRun(next); setVision(false); setTask(next.task); setMode(next.mode); setStartUrl(next.startUrl || ""); setSelected(null); setTab(next.result !== undefined ? "result" : "browser"); setView("workspace"); setError(""); }
+    try { const next = await api<Run>(`/api/runs/${id}`); setRun(next); setVision(false); setTask(next.task); setMode(next.mode); setStartUrl(next.startUrl || ""); setDomains(next.config.allowedDomains.join(", ")); setMaxSteps(next.config.maxSteps); setApprovalSeconds((next.config.approvalTimeoutMs ?? 60000) / 1000); setSelected(null); setTab(next.result !== undefined ? "result" : "browser"); setView("workspace"); setError(""); }
     catch (e) { setError(e instanceof Error ? e.message : "Could not load run."); }
   }
   async function mutate(suffix: string, body: unknown) {
@@ -102,9 +109,10 @@ export default function Home() {
   const step: Step | undefined = run?.steps[selected ?? (run.steps.length - 1)];
   const approval = run?.approvals.find(a => a.decision === "pending");
   const newTask = () => { setVision(false); setRun(null); setSelected(null); setView("workspace"); setError(""); setNotice(""); };
+  const exportedResult = run?.sources?.length ? { result: run.result, sources: run.sources } : run?.result;
   function exportResult() {
     if (!run) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(run.result, null, 2)], { type: "application/json" }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(exportedResult, null, 2)], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = `run-${run.id}.json`; link.click(); URL.revokeObjectURL(url);
   }
 
@@ -136,9 +144,9 @@ export default function Home() {
           {!run && <div className="suggestions"><span>TRY A LIVE TASK</span>{[{ label: "Research a topic", task: "Find the first three articles about accessibility on the MDN blog and summarize each one.", url: "https://developer.mozilla.org/en-US/blog/" }, { label: "Collect structured data", task: "List the first five books, with their titles and prices, from this catalog as JSON.", url: "https://books.toscrape.com" }, { label: "Explore a website", task: "Read example.com and return its page title, purpose, and the destination of its main link.", url: "https://example.com" }].map(example => <button key={example.label} onClick={() => { setMode("live"); setTask(example.task); setStartUrl(example.url); }}><Icon name="plus" size={14}/>{example.label}</button>)}</div>}
           <section className="execution card" aria-label="Run inspector"><div className="execution-toolbar"><div className="section-title"><span className={active ? "live-dot" : "idle-dot"}/>{run ? "Run inspector" : "Your workspace"}{run && <span className={`status-badge ${run.status}`}>{approval?.kind === "clarification" ? "Needs reply" : statusText(run.status)}</span>}</div><div className="run-metadata">{run ? <><span>{duration(run)}</span><span>{run.steps.length} / {run.config.maxSteps} steps</span>{active && <button className="cancel-button" disabled={pending} onClick={() => void mutate("cancel", {})}><Icon name="stop" size={12}/>Cancel run</button>}</> : <span>Ready when you are</span>}</div></div>
             {run?.failureReason && <div className="alert error run-failure" role="alert">
-              <span>{run.failureReason}</span>
+              <span>{run.failureReason}</span>{run.failureCode && <code>{run.failureCode}</code>}
             </div>}
-            {(!run?.failureReason || run.steps.length > 0 || run.result !== undefined) && <div className="execution-grid"><div className="timeline"><div className="panel-heading"><span>ACTIVITY</span>{run && <span className="mono">{run.id.slice(0, 8)}</span>}</div>{!run?.steps.length ? <div className="timeline-empty"><span className="empty-small-icon"><Icon name="cursor" size={22}/></span><h3>{active ? "Preparing your browser…" : "A clear view of every action"}</h3><p>Navigation, observations, and results will appear here as your agent works.</p><div className="skeleton-line"/><div className="skeleton-line short"/></div> : <div className="steps">{run.steps.map((item, i) => <button className={`step ${step?.id === item.id ? "step-selected" : ""}`} key={item.id} onClick={() => { setSelected(i); setTab("browser"); }}><span className={`step-marker ${item.result ? item.result.success ? "done" : "bad" : "working"}`}>{item.result?.success ? <Icon name="check" size={12}/> : item.index}</span><span className="step-copy"><span className="step-title">{item.summary}</span><span className="step-subtitle"><code>{item.action.tool}</code><span>{item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "In progress"}</span></span>{step?.id === item.id && <span className="step-detail">{item.result?.error || (item.result ? "Action recorded. Inspect the details below." : "Waiting for the action to complete.")}</span>}</span><Icon name="chevron" size={12}/></button>)}</div>}
+            {(!run?.failureReason || run.steps.length > 0 || run.result !== undefined) && <div className="execution-grid"><div className="timeline"><div className="panel-heading"><span>ACTIVITY</span>{run && <span className="mono">{run.id.slice(0, 8)}</span>}</div>{!run?.steps.length ? <div className="timeline-empty"><span className="empty-small-icon"><Icon name="cursor" size={22}/></span><h3>{active ? "Preparing your browser…" : "A clear view of every action"}</h3><p>Navigation, observations, and results will appear here as your agent works.</p><div className="skeleton-line"/><div className="skeleton-line short"/></div> : <div className="steps">{run.steps.map((item, i) => <button className={`step ${step?.id === item.id ? "step-selected" : ""}`} key={item.id} onClick={() => { setSelected(i); setTab("browser"); }}><span className={`step-marker ${item.result ? item.result.success ? "done" : "bad" : "working"}`}>{item.result?.success ? <Icon name="check" size={12}/> : item.index}</span><span className="step-copy"><span className="step-title">{item.summary}</span><span className="step-subtitle"><code>{item.action.tool}</code>{item.attempts && <span>{item.attempts} attempts</span>}<span>{item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "In progress"}</span></span>{step?.id === item.id && <span className="step-detail">{item.result?.error || (item.result ? "Action recorded. Inspect the details below." : "Waiting for the action to complete.")}</span>}</span><Icon name="chevron" size={12}/></button>)}</div>}
               {approval?.kind === "clarification" ? <form key={approval.id} className="approval clarification" onSubmit={event => {
                 event.preventDefault();
                 const answer = new FormData(event.currentTarget).get("answer");
@@ -155,7 +163,15 @@ export default function Home() {
                 </div>
               </form> : approval && <div className="approval" role="alert"><Icon name="shield"/><h3>Your approval is needed</h3><p>{approval.prompt}</p><details><summary>Inspect proposed action</summary><pre>{JSON.stringify(run?.steps.find(s => s.id === approval.stepId)?.action, null, 2)}</pre></details><small>Expires at {new Date(approval.expiresAt).toLocaleTimeString()}. Rejecting ends this run.</small><div><button disabled={pending} onClick={() => void mutate(`approvals/${approval.id}`, { decision: "rejected" })}>Reject</button><button className="primary" disabled={pending} onClick={() => void mutate(`approvals/${approval.id}`, { decision: "approved" })}>Approve action</button></div></div>}
             </div><div className="browser-panel"><div className="viewer-tabs"><div><button className={tab === "browser" ? "tab-active" : ""} onClick={() => setTab("browser")}><Icon name="globe" size={14}/>Browser view</button><button className={tab === "result" ? "tab-active" : ""} onClick={() => setTab("result")}><Icon name="code" size={14}/>Result {run?.result !== undefined && <span className="result-indicator"/>}</button></div><span className="viewer-caption">{run?.mode === "demo" ? "GUIDED DEMO" : "ISOLATED SESSION"}</span></div>
-              {tab === "browser" ? <><div className="browser-address"><span className="browser-dots"><i/><i/><i/></span><div><Icon name="globe" size={12}/><span>{step?.url && step.url !== "about:blank" ? step.url : "Waiting for a page…"}</span></div><Icon name="shield" size={13}/></div><div className={`browser-canvas ${step?.screenshotUrl ? "has-image" : ""}`}>{step?.screenshotUrl ? <a href={step.screenshotUrl} target="_blank" rel="noreferrer" title="Open full screenshot"><Image unoptimized width={1280} height={850} src={step.screenshotUrl} alt={`Browser screenshot after step ${step.index}: ${step.summary}`}/></a> : <div className="browser-empty"><div className="browser-illustration"><div className="illustration-bar"><i/><i/><i/></div><div className="illustration-content"><div className="illustration-icon"><Icon name="globe" size={32}/></div><div className="illustration-lines"><i/><i/><i/></div><span className="illustration-cursor"><Icon name="cursor" size={26}/></span></div><span className="illustration-check"><Icon name="check" size={15}/></span></div><h3>{active ? "Opening a fresh browser" : "A front-row seat to your agent"}</h3><p>{active ? "Your first screenshot will appear after an action completes." : "Watch your task unfold, one screenshot at a time."}</p><span className="preview-label">BROWSER PREVIEW</span></div>}</div>{step && <details className="action-details"><summary>Step {step.index} · Action and result</summary><pre>{JSON.stringify({ action: step.action, result: step.result }, null, 2)}</pre></details>}</> : <div className="result-panel">{run?.result !== undefined ? <><div className="result-top"><h3>Final result</h3><div><button onClick={() => { navigator.clipboard.writeText(JSON.stringify(run.result, null, 2)).then(() => setNotice("Result copied to clipboard.")).catch(() => setError("Clipboard unavailable. Use Download JSON instead.")); }}><Icon name="copy" size={14}/>Copy</button><button onClick={exportResult}><Icon name="download" size={14}/>JSON</button></div></div><Result value={run.result}/><details><summary>View raw JSON</summary><pre>{JSON.stringify(run.result, null, 2)}</pre></details></> : <div className="result-empty"><Icon name="code" size={30}/><h3>Your answer goes here</h3><p>When the run finishes, review and export its structured result.</p></div>}</div>}
+              {tab === "browser" ? <><div className="browser-address"><span className="browser-dots"><i/><i/><i/></span><div><Icon name="globe" size={12}/><span>{step?.url && step.url !== "about:blank" ? step.url : "Waiting for a page…"}</span></div><Icon name="shield" size={13}/></div><div className={`browser-canvas ${step?.screenshotUrl ? "has-image" : ""}`}>{step?.screenshotUrl ? <a href={step.screenshotUrl} target="_blank" rel="noreferrer" title="Open full screenshot"><Image unoptimized width={1280} height={850} src={step.screenshotUrl} alt={`Browser screenshot after step ${step.index}: ${step.summary}`}/></a> : <div className="browser-empty"><div className="browser-illustration"><div className="illustration-bar"><i/><i/><i/></div><div className="illustration-content"><div className="illustration-icon"><Icon name="globe" size={32}/></div><div className="illustration-lines"><i/><i/><i/></div><span className="illustration-cursor"><Icon name="cursor" size={26}/></span></div><span className="illustration-check"><Icon name="check" size={15}/></span></div><h3>{active ? "Opening a fresh browser" : "A front-row seat to your agent"}</h3><p>{active ? "Your first screenshot will appear after an action completes." : "Watch your task unfold, one screenshot at a time."}</p><span className="preview-label">BROWSER PREVIEW</span></div>}</div>{step && <details className="action-details"><summary>Step {step.index} · Action and result</summary><pre>{JSON.stringify({ action: step.action, result: step.result, pageIssue: step.pageIssue, attempts: step.attempts }, null, 2)}</pre></details>}</> : <div className="result-panel">{run?.result !== undefined ? <><div className="result-top"><h3>Final result</h3><div><button onClick={() => { navigator.clipboard.writeText(JSON.stringify(exportedResult, null, 2)).then(() => setNotice("Result copied to clipboard.")).catch(() => setError("Clipboard unavailable. Use Download JSON instead.")); }}><Icon name="copy" size={14}/>Copy</button><button onClick={exportResult}><Icon name="download" size={14}/>JSON</button></div></div><Result value={run.result}/>
+                {run.sources?.length ? <section className="result-sources" aria-label="Sources">
+                  <h3>Sources</h3>
+                  {run.sources.map((source, i) => <div key={i}>
+                    <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title || source.url} <Icon name="external" size={13}/></a>
+                    <blockquote>{source.quote}</blockquote>
+                  </div>)}
+                </section> : null}
+                <details><summary>View raw JSON</summary><pre>{JSON.stringify(exportedResult, null, 2)}</pre></details></> : <div className="result-empty"><Icon name="code" size={30}/><h3>Your answer goes here</h3><p>When the run finishes, review and export its structured result.</p></div>}</div>}
             </div></div>}
             <div className="execution-footer"><span><Icon name="shield" size={13}/>Fresh browser context · Downloads blocked</span><span>{run ? `${(run.tokensIn + run.tokensOut).toLocaleString()} tokens used` : "Observe. Decide. Act."}</span></div>
           </section>
@@ -171,7 +187,9 @@ export default function Home() {
         <label className="vision-option"><input type="checkbox" checked={vision} onChange={event => setVision(event.target.checked)}/>Allow visual analysis for this run</label>
         <small>When the agent requests a screenshot, Gemini receives the visible page. Only enable this for public content.</small>
       </>}
-      <div className="settings-limits"><span>Time limit<strong>5 minutes</strong></span><span>Token budget<strong>30,000 tokens</strong></span><span>Approval timeout<strong>60 seconds</strong></span><span>Concurrency<strong>2 local runs</strong></span></div><button className="primary full-width" onClick={() => setSettings(false)}>Done</button></section></div>}
+      <label>Approval timeout in seconds<input type="number" min={5} max={300} value={approvalSeconds} onChange={event => setApprovalSeconds(Number(event.target.value))}/></label>
+      <small>Choose 5–300 seconds for approvals and replies. The run time limit still applies.</small>
+      <div className="settings-limits"><span>Time limit<strong>5 minutes</strong></span><span>Token budget<strong>30,000 tokens</strong></span><span>Concurrency<strong>2 local runs</strong></span></div><button className="primary full-width" disabled={!validApprovalTimeout} onClick={() => setSettings(false)}>Done</button></section></div>}
   </div>;
 }
 

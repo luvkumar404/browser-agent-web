@@ -29,7 +29,7 @@ npm run --silent agent -- "Extract the first MDN blog article title and date as 
   --url https://developer.mozilla.org/en-US/blog/ --allow developer.mozilla.org --max-steps 8
 ```
 
-For the demo, enter `yes` when prompted to save the local sample list. For live runs, configure Gemini as described below. Repeat `--allow` for multiple exact hosts. The CLI supports `--max-steps`, `--timeout-ms` and `--token-budget` with the same bounds as the API. Press Ctrl+C to cancel. Only `y` or `yes` approves a browser action. Questions accept replies of up to 1,000 characters. Avoid secrets in both tasks and replies.
+For the demo, enter `yes` when prompted to save the local sample list. For live runs, configure Gemini as described below. Repeat `--allow` for multiple exact hosts. The CLI supports `--max-steps`, `--timeout-ms`, `--approval-ms` and `--token-budget` with the same bounds as the API. Press Ctrl+C to cancel. Only `y` or `yes` approves a browser action. Questions accept replies of up to 1,000 characters. Avoid secrets in both tasks and replies.
 
 Use `npm run --silent agent` for machine-readable JSON on stdout. Progress and questions go to stderr. The command exits with 0 on success, 1 on failure and 130 on cancellation. Each invocation stores its own run under `BROWSER_DATA_DIR/cli/<run-id>/` so startup recovery cannot interrupt web runs. CLI runs have independent histories and do not participate in the web server's queue or daily limit.
 
@@ -55,11 +55,20 @@ Requests go to Google using its [Gemini API compatibility endpoint](https://ai.g
 - Playwright accessibility snapshots with viewport-first headings, visible text, roles, accessible names, state and numeric references. Click, type and select use the current observation’s references. Editable text values are omitted from the tree summary.
 - Navigation, click, type, select, scroll, back, screenshot, extraction, waits, approvals, text clarification and finish actions. See the tool details below.
 - Short action summaries, action arguments, output, elapsed time, token usage, and screenshot inspection. Hidden model reasoning is not requested or exposed.
-- Approval for every live click, type, and selection. This conservative first policy includes ordinary interactions. Password/payment-like input fields are blocked by a heuristic. Approval requests expire after 60 seconds; rejection or expiry stops the run.
+- Every live click, text entry and selection requires approval. The prompt flags likely submissions, purchases and destructive controls. A heuristic blocks password and payment fields. Set the approval and reply timeout in Run settings from 5 to 300 seconds. The default is 60 seconds, capped by the remaining run time. Rejection or expiry stops the run.
 - Screenshots before approval and after completed actions; final JSON/table/text rendering, copy, and download.
 - Local history and replay, atomic per-run file writes, and explicit failure of interrupted runs after a process restart.
 - Two concurrent local runs, a maximum of ten outstanding runs, and a workspace-wide limit of 50 runs per rolling 24 hours.
 - Defaults of 25 steps, five minutes, and 30,000 tokens. The model request uses a conservative byte estimate to reserve the next turn's input/output; reported usage is accumulated. Dollar costs are not calculated.
+
+## Phase 2 reliability
+
+- The runner retries explicit GET navigation once on selected temporary network errors and HTTP 502, 503 or 504. It checks the destination on each attempt. It rechecks blank or changing pages once after 700 ms without reloading. The retry logic never repeats a click, submission or approval.
+- The next model turn receives step errors and page issues. Three identical proposed actions within five turns stop the run when the URL, scroll position and observed text match. The inspector shows retries and failure codes. Both the API and CLI expose `failureCode`. The API returns the explanation in `failureReason` and the CLI uses `error`.
+- For recognized current-information tasks, the runner requires quotes from readable pages visited in this run. An article returned as `{title,link,date}` can also be checked against a headline link and nearby date. Blocked and blank pages cannot serve as sources. A rejected answer goes back to the model for correction if budget remains. A second rejected answer stops the run.
+- For recognized product price requests, the runner checks the product and currency amount in each excerpt. Comparisons require at least two distinct seller hostnames, or three when explicitly requested. The runner ranks same-product, same-currency offers and reports the lowest cited price. Sources appear alongside the result and in copied or downloaded JSON as `{result,sources}`.
+
+These checks use English keywords, common currency formats and text matching. They can miss valid results, especially on dynamic pages or for variants and financing. Matching a quote cannot establish that every claim follows from it, that an article is the newest anywhere, or that different hostnames represent independent sellers. Inspect the links and excerpts before relying on a result.
 
 ## Core loop tools
 
@@ -93,7 +102,7 @@ Example action arguments
 | GET | `/api/runs/:id/screenshots/:index` | Recorded screenshot |
 | GET | `/health` | Local store readiness and model configuration status |
 
-`config` accepts `vision` (optional boolean), `maxSteps` (1–50), `allowedDomains` (up to 20 exact hostnames), `tokenBudget` (2,000–100,000), and `timeoutMs` (10,000–300,000). Each SSE `snapshot` event contains the current complete run, allowing reconnection without missing steps. The run also contains a revisioned event log. This is a simpler first transport than the PRD's separate named incremental event payloads.
+`config` accepts `vision` (optional boolean), `maxSteps` (1–50), `allowedDomains` (up to 20 exact hostnames), `tokenBudget` (2,000–100,000), `approvalTimeoutMs` (5,000–300,000), and `timeoutMs` (10,000–300,000). Each SSE `snapshot` event contains the current complete run, allowing reconnection without missing steps. The run also contains a revisioned event log. This is a simpler first transport than the PRD's separate named incremental event payloads.
 
 Runs are shared across this one local workspace; there are no user accounts or per-user ownership checks. The queue is not a durable job broker. Use one long-lived Node.js process and one data directory; serverless hosting and multiple replicas are unsupported.
 
@@ -128,7 +137,7 @@ Individual live calls have been tested. The PRD's 15–20 task benchmark suite i
 
 ## Next milestones
 
-1. Improve source verification, blocked-page recovery and the approval policy.
+1. Expand live reliability testing across retailers, product variants, search providers and dynamic pages.
 2. Move execution to a separate worker; replace local queue/store with BullMQ, Redis, PostgreSQL, and screenshot object storage.
 3. Add authentication, per-user budgets/rate limits, isolated browser containers, DNS-pinned network egress, and graceful worker shutdown.
 4. Add the benchmark suite, container builds, CI, and AWS deployment described in the PRD.

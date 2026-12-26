@@ -1,6 +1,6 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 
 const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
 const browser = await chromium.launch();
@@ -18,8 +18,11 @@ try {
   await page.getByRole("button", { name: "Configure run limits" }).click();
   await page.getByRole("dialog").waitFor();
   await page.getByLabel("Maximum steps").fill("25");
+  await page.getByLabel("Approval timeout in seconds").fill("45");
+  const creation = page.waitForRequest(request => request.url().endsWith("/api/runs") && request.method() === "POST");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Run task", exact: true }).click();
+  assert.equal((await creation).postDataJSON().config.approvalTimeoutMs, 45000);
   await page.getByRole("button", { name: "Approve action", exact: true }).waitFor({ timeout: 30000 });
   await page.screenshot({ path: "artifacts/workspace-approval.png", fullPage: true });
   assert.equal(await page.getByText("Your approval is needed", { exact: true }).count(), 1);
@@ -79,6 +82,19 @@ try {
   await inspector.getByRole("button", { name: "Send reply" }).click();
   assert.deepEqual((await reply).postDataJSON(), { decision: "approved", answer: "Delhi" });
   await inspector.getByText("Completed", { exact: true }).waitFor();
+  const source = { title: "MDN Blog", url: "https://developer.mozilla.org/en-US/blog/", quote: "Observed article excerpt" };
+  await page.route("**/api/runs/timeout-test/events", route => route.fulfill({
+    contentType: "text/event-stream",
+    body: `event: snapshot\ndata: ${JSON.stringify({ ...run, status: "succeeded", result: "Article", sources: [source] })}\n\n`,
+  }));
+  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await inspector.getByText(source.quote, { exact: true }).waitFor();
+  assert.equal(await inspector.getByRole("link", { name: source.title }).getAttribute("href"), source.url);
+  const citedDownload = page.waitForEvent("download");
+  await inspector.getByRole("button", { name: "JSON", exact: true }).click();
+  const exported = JSON.parse(await readFile(await (await citedDownload).path(), "utf8"));
+  assert.deepEqual(exported, { result: "Article", sources: [source] });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
   console.log("UI smoke passed: task creation, SSE updates, approval, results, JSON download, history replay, screenshot delivery, and mobile layout.");
   console.log("Screenshots saved to artifacts/workspace-{desktop,result,mobile}.png");

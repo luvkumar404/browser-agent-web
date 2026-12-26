@@ -15,6 +15,7 @@ Options
   --url URL            Starting page for a live run
   --allow HOST         Exact allowed domain, repeatable
   --max-steps N        Step limit (1–50, default 25)
+  --approval-ms N      Approval or reply limit (5000–300000, default 60000)
   --timeout-ms N       Run time limit (10000–300000)
   --token-budget N     Token budget (2000–100000)
   --vision             Allow requested screenshots to be sent to Gemini
@@ -74,7 +75,7 @@ async function main() {
     options: {
       demo: { type: "boolean" }, vision: { type: "boolean" }, help: { type: "boolean", short: "h" },
       url: { type: "string" }, allow: { type: "string", multiple: true },
-      "max-steps": { type: "string" }, "timeout-ms": { type: "string" }, "token-budget": { type: "string" },
+      "max-steps": { type: "string" }, "approval-ms": { type: "string" }, "timeout-ms": { type: "string" }, "token-budget": { type: "string" },
     },
   });
   if (values.help) return console.log(help);
@@ -86,6 +87,7 @@ async function main() {
     config: {
       allowedDomains: values.allow, vision: values.vision,
       maxSteps: values["max-steps"] === undefined ? undefined : Number(values["max-steps"]),
+      approvalTimeoutMs: values["approval-ms"] === undefined ? undefined : Number(values["approval-ms"]),
       timeoutMs: values["timeout-ms"] === undefined ? undefined : Number(values["timeout-ms"]),
       tokenBudget: values["token-budget"] === undefined ? undefined : Number(values["token-budget"]),
     },
@@ -97,7 +99,7 @@ async function main() {
   await saveRun(run, "run.queued");
   log(`Run records: ${dataDir()}`);
   await follow(run);
-  console.log(JSON.stringify({ id: run.id, status: run.status, result: run.result, error: run.failureReason,
+  console.log(JSON.stringify({ id: run.id, status: run.status, result: run.result, sources: run.sources, error: run.failureReason, failureCode: run.failureCode,
     steps: run.steps.length, tokensIn: run.tokensIn, tokensOut: run.tokensOut }, null, 2));
   if (run.status !== "succeeded") process.exitCode = run.status === "cancelled" ? 130 : 1;
 }
