@@ -5,6 +5,9 @@ import { mkdir, readFile } from "node:fs/promises";
 const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
+page.setDefaultTimeout(12000);
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+const inspector = page.getByRole("region", { name: "Run inspector" });
 const errors: string[] = [];
 page.on("pageerror", error => errors.push(error.message));
 try {
@@ -13,16 +16,40 @@ try {
   const response = await page.goto(base);
   assert.equal(response?.status(), 200);
   await ready;
-  await page.getByRole("heading", { name: "A browser that works for you." }).waitFor();
+  await page.getByRole("heading", { name: "What should the browser do?" }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok(await page.evaluate(() => [...document.fonts].some(font => font.family.includes("Fustat") && font.status === "loaded")));
+  assert.ok(await button("Run").isDisabled());
   await page.screenshot({ path: "artifacts/workspace-desktop.png", fullPage: true });
-  await page.getByRole("button", { name: "Configure run limits" }).click();
+  await button("Collapse sidebar").click();
+  await button("Expand sidebar").click();
+  await page.getByLabel("Task instruction").fill("Short");
+  assert.ok(await button("Run").isDisabled());
+  for (const [name, host] of [["Research a topic", "developer.mozilla.org"], ["Collect book prices", "books.toscrape.com"], ["Explore a website", "example.com"]]) {
+    await button(name).click();
+    assert.ok((await page.getByLabel("Website", { exact: true }).inputValue()).includes(host));
+    assert.ok(await button("Run").isEnabled());
+  }
+  const liveDraft = await page.getByLabel("Task instruction").inputValue();
+  await button("Demo").click();
+  await page.getByText("Sample data", { exact: true }).waitFor();
+  await button("Live").click();
+  assert.equal(await page.getByLabel("Task instruction").inputValue(), liveDraft);
+  await button("Demo").click();
+  await button("Settings").click();
   await page.getByRole("dialog").waitFor();
-  await page.getByLabel("Maximum steps").fill("25");
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.ok(await button("Settings").evaluate(el => el === document.activeElement));
+  await button("Settings").click();
+  await page.getByRole("dialog").waitFor();
+  await page.getByLabel("Maximum steps").fill("12");
   await page.getByLabel("Approval timeout in seconds").fill("45");
   const creation = page.waitForRequest(request => request.url().endsWith("/api/runs") && request.method() === "POST");
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await button("Run").click();
   assert.equal((await creation).postDataJSON().config.approvalTimeoutMs, 45000);
+  assert.equal((await creation).postDataJSON().config.maxSteps, 12);
   await page.getByRole("button", { name: "Approve action", exact: true }).waitFor({ timeout: 30000 });
   await page.screenshot({ path: "artifacts/workspace-approval.png", fullPage: true });
   assert.equal(await page.getByText("Your approval is needed", { exact: true }).count(), 1);
@@ -33,10 +60,10 @@ try {
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "JSON", exact: true }).click();
   const download = await downloadEvent; assert.match(download.suggestedFilename(), /^run-.*\.json$/);
-  await page.getByRole("button", { name: "Run history", exact: false }).first().click();
-  await page.getByRole("heading", { name: "Every run. Every step." }).waitFor();
+  await button("History").click();
+  await page.getByRole("heading", { name: "History" }).waitFor();
   await page.getByRole("row").filter({ hasText: "Demo" }).first().getByRole("button").click();
-  await page.getByRole("button", { name: "Browser view", exact: true }).click();
+  await page.getByRole("tab", { name: "Browser", exact: true }).click();
   const image = page.getByRole("img", { name: /Browser screenshot/ }).first();
   await image.waitFor();
   await image.evaluate(async el => { if (el instanceof HTMLImageElement) await el.decode(); });
@@ -44,9 +71,30 @@ try {
   await page.screenshot({ path: "artifacts/workspace-mobile.png", fullPage: true });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile page must not overflow horizontally");
 
+  await button("New task").click();
+  await page.screenshot({ path: "artifacts/mobile-home.png" });
+  await button("Demo").click();
+  await button("Run").click();
+  await button("Approve action").waitFor();
+  const steps = inspector.getByRole("listitem");
+  assert.equal(await steps.count(), 4);
+  const capture = await image.getAttribute("src");
+  assert.ok(capture?.includes("4-before"));
+  await button("Stop").click();
+  await inspector.getByText("Stopped", { exact: true }).waitFor();
+  assert.equal(await steps.count(), 4);
+  assert.equal(await image.getAttribute("src"), capture);
+  await page.screenshot({ path: "artifacts/mobile-stopped.png", fullPage: true });
+  await button("Open menu").click();
+  await page.getByRole("dialog").getByRole("button", { name: /Sample book catalog.*Stopped/ }).first().click();
+  await inspector.getByText("Stopped", { exact: true }).waitFor();
+  assert.equal(await image.getAttribute("src"), capture);
+  await steps.first().getByRole("button").click();
+  assert.ok((await image.getAttribute("src"))?.endsWith("/1"));
+  await button("New task").click();
   // Simulate a live run without contacting the provider or consuming credits.
   const run = {
-    id: "timeout-test", mode: "live", status: "queued", config: { maxSteps: 25 },
+    id: "timeout-test", mode: "live", status: "queued", config: { maxSteps: 25, allowedDomains: [] }, createdAt: new Date().toISOString(),
     task: "Find the most recent article about web in MDN", steps: [], approvals: [], tokensIn: 0, tokensOut: 0,
   };
   const failureReason = "Gemini (test) did not respond within 90 seconds.";
@@ -58,11 +106,10 @@ try {
     body: `event: snapshot\ndata: ${JSON.stringify({ ...run, status: "timed_out", failureReason })}\n\n`,
   }));
   const warning = page.waitForEvent("console", message => message.type() === "warning" && message.text().includes(failureReason));
-  await page.getByRole("button", { name: "Live agent", exact: true }).click();
+  await button("Live").click();
   await page.getByLabel("Task instruction").fill(run.task);
-  await page.getByRole("button", { name: "Run task", exact: true }).click();
-  const inspector = page.getByRole("region", { name: "Run inspector" });
-  await inspector.getByText("Timed out", { exact: true }).waitFor();
+  await button("Run").click();
+  await inspector.getByText("Failed · Timed out", { exact: true }).waitFor();
   assert.equal(await inspector.getByRole("alert").innerText(), failureReason);
   assert.equal(await inspector.getByText("Waiting for a page…").count(), 0);
   await warning;
@@ -75,27 +122,59 @@ try {
   await page.route("**/api/runs/timeout-test/approvals/city", route => route.fulfill({
     json: { ...run, status: "succeeded", result: "Received" },
   }));
-  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await button("Reuse task").click();
+  await button("Run").click();
   await inspector.getByLabel("Your reply").fill("Delhi");
   assert.equal(await inspector.getByText("Approve action").count(), 0);
   const reply = page.waitForRequest(request => request.url().endsWith("/approvals/city"));
   await inspector.getByRole("button", { name: "Send reply" }).click();
   assert.deepEqual((await reply).postDataJSON(), { decision: "approved", answer: "Delhi" });
-  await inspector.getByText("Completed", { exact: true }).waitFor();
+  await inspector.getByText("Finished", { exact: true }).waitFor();
   const source = { title: "MDN Blog", url: "https://developer.mozilla.org/en-US/blog/", quote: "Observed article excerpt" };
   await page.route("**/api/runs/timeout-test/events", route => route.fulfill({
     contentType: "text/event-stream",
     body: `event: snapshot\ndata: ${JSON.stringify({ ...run, status: "succeeded", result: "Article", sources: [source] })}\n\n`,
   }));
-  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await button("Reuse task").click();
+  await button("Run").click();
   await inspector.getByText(source.quote, { exact: true }).waitFor();
   assert.equal(await inspector.getByRole("link", { name: source.title }).getAttribute("href"), source.url);
   const citedDownload = page.waitForEvent("download");
   await inspector.getByRole("button", { name: "JSON", exact: true }).click();
   const exported = JSON.parse(await readFile(await (await citedDownload).path(), "utf8"));
   assert.deepEqual(exported, { result: "Article", sources: [source] });
+  // Interrupt a new action before its screenshot has been taken.
+  const interrupted = { ...run, steps: [
+    { index: 1, id: "one", summary: "Open the catalog", durationMs: 120, action: { tool: "navigate" }, result: { success: true }, screenshotUrl: capture },
+    { index: 2, id: "two", summary: "Read the page", durationMs: 0, action: { tool: "extract" } },
+  ] };
+  await page.route("**/api/runs/timeout-test/events", route => route.fulfill({
+    contentType: "text/event-stream",
+    body: `event: snapshot\ndata: ${JSON.stringify({ ...interrupted, status: "running" })}\n\n`,
+  }));
+  await page.route("**/api/runs/timeout-test/cancel", route => route.fulfill({
+    json: { ...interrupted, status: "cancelled" },
+  }));
+  await button("Reuse task").click();
+  await page.getByLabel("Website", { exact: true }).fill("example.com");
+  await button("Settings").click();
+  await page.getByLabel("Allowed domains").fill("EXAMPLE.COM, www.example.com");
+  await page.getByLabel("Allow visual analysis for this run").check();
+  await button("Done").click();
+  const nextCreation = page.waitForRequest(request => request.url().endsWith("/api/runs") && request.method() === "POST");
+  await button("Run").click();
+  const payload = (await nextCreation).postDataJSON();
+  assert.equal(payload.startUrl, "https://example.com");
+  assert.deepEqual(payload.config.allowedDomains, ["example.com", "www.example.com"]);
+  assert.equal(payload.config.vision, true);
+  await inspector.getByText("Running", { exact: true }).waitFor();
+  await button("Stop").click();
+  await inspector.getByText("Stopped", { exact: true }).waitFor();
+  await inspector.getByText("Last screenshot from step 1").waitFor();
+  assert.equal(await steps.count(), 2);
+  assert.equal(await image.getAttribute("src"), capture);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
-  console.log("UI smoke passed: task creation, SSE updates, approval, results, JSON download, history replay, screenshot delivery, and mobile layout.");
+  console.log("UI smoke passed: Fustat, examples, draft switching, focus return, task creation, Stop and replay, SSE updates, approval, results, JSON download, history replay, screenshot delivery, and mobile layout.");
   console.log("Screenshots saved to artifacts/workspace-{desktop,result,mobile}.png");
 } finally { await browser.close(); }
