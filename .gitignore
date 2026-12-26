@@ -1,7 +1,7 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 .yarn/*
@@ -12,6 +12,11 @@
 
 # testing
 /coverage
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
 
 # next.js
 /.next/
@@ -19,16 +24,28 @@
 
 # production
 /build
+/dist/
 
 # misc
 .DS_Store
+Thumbs.db
 *.pem
+*.key
+*.p12
+*.pfx
 
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+# Local tools and generated design previews
+/.agents/skills/
+/.taste-skill/
+/.eslintcache
+/.cache/
+*.swp
+*.swo
+
+# Logs and diagnostics
+*.log
+*.log.*
+*.heapsnapshot
 
 # env files (can opt-in for committing if needed)
 .env*
@@ -37,7 +54,6 @@ yarn-error.log*
 # Local run records and browser captures
 /.data/
 /artifacts/
-/debug.log
 
 # vercel
 .vercel

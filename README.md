@@ -16,7 +16,9 @@ npm run dev
 
 Open **http://127.0.0.1:3000**.
 
-Choose **Guided demo**, then **Run task**. The demo drives an actual browser through a bundled book catalog, sorts the books, extracts the highest-rated entries, pauses before saving the reading list, and returns a table. Approve within 60 seconds. Sample prices and ratings are illustrative; the action plan is scripted and does not use an LLM or access a real bookstore.
+Choose **Demo**, then **Run**. The demo drives an actual browser through a bundled book catalog, sorts the books, extracts the highest-rated entries, pauses before saving the reading list, and returns a table. Approve within 60 seconds. Sample prices and ratings are illustrative; the action plan is scripted and does not use an LLM or access a real bookstore.
+
+Use **Settings** to set the step limit. During a run, **Browser** shows the latest screenshot and **Result** shows the answer. **Stop** preserves the recorded steps and screenshots. Open a run in **History** to replay it, or choose **Reuse task** to start from its settings. Visual analysis always requires a fresh opt-in.
 
 ## Run from the terminal
 
@@ -35,7 +37,7 @@ Use `npm run --silent agent` for machine-readable JSON on stdout. Progress and q
 
 ## Live AI runs
 
-Copy `.env.example` to `.env.local`, set `GEMINI_API_KEY`, and restart Next.js. Choose **Live agent**, enter a task and optional start URL, then run it. A simple starting task is “Read example.com and return its title and purpose” with `https://example.com` as the start URL.
+Copy `.env.example` to `.env.local`, set `GEMINI_API_KEY`, and restart Next.js. Choose **Live**, enter a task and optional start URL, then run it. A simple starting task is “Read example.com and return its title and purpose” with `https://example.com` as the start URL.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -150,7 +152,7 @@ With a server already running:
 npm run test:ui          # desktop/mobile UI, SSE, approval, table, download, history, screenshots
 ```
 
-`TEST_BASE_URL` can override the UI test's default `http://127.0.0.1:3000`. Browser integration tests use isolated data directories under ignored `artifacts/`. UI smoke tests create a demo run in the running server's history and save screenshots under `artifacts/`.
+`TEST_BASE_URL` can override the UI test's default `http://127.0.0.1:3000`. Browser integration tests use isolated data directories under ignored `artifacts/`. UI smoke tests create two demo runs in the running server's history and save screenshots under `artifacts/`.
 
 ## Reliability benchmark
 
