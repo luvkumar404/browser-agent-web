@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { pageProblem, RunError } from "./reliability";
 import { chromium, errors, type Browser, type Page } from "playwright";
 import { waitSchema } from "./validation";
 import { assertSafeUrl } from "./safety";
@@ -29,14 +31,25 @@ export async function openBrowser(run: Run) {
         }
         if (/attachment/i.test(response.headers()["content-disposition"] || "")) return await route.abort();
         await route.fulfill({ response });
-      } catch { await route.abort().catch(() => {}); }
+      } catch (error) {
+        // Preserve transient transport failures across the routing boundary.
+        const code = error instanceof errors.TimeoutError ? "timedout"
+          : error instanceof Error && /ECONNRESET/.test(error.message) ? "connectionreset" : "failed";
+        await route.abort(code).catch(() => {});
+      }
     });
     const page = await context.newPage();
+    let documentStatus: number | undefined;
+    page.on("response", response => {
+      if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+        documentStatus = response.status();
+      }
+    });
     context.on("page", popup => { if (popup !== page) void popup.close(); });
     page.on("dialog", dialog => void dialog.dismiss());
     page.setDefaultTimeout(10000);
     page.setDefaultNavigationTimeout(20000);
-    return { browser, page, allowWrites: (allowed: boolean) => { writesAllowed = allowed; } };
+    return { browser, page, status: () => documentStatus, allowWrites: (allowed: boolean) => { writesAllowed = allowed; } };
   } catch (error) { await browser.close(); throw error; }
 }
 
@@ -63,6 +76,7 @@ export async function snapshot(page: Page) {
     if (!(error instanceof errors.TimeoutError)) throw error;
   }
 
+  const url = page.url();
   const info = await page.evaluate(() => ({
     title: document.title, scrollY: window.scrollY, width: innerWidth, height: innerHeight, hasBody: !!document.body,
   }));
@@ -102,7 +116,8 @@ export async function snapshot(page: Page) {
       .slice(0, 50).map(n => n.name?.slice(0, 100)),
   }));
   const text = visibleText.concat(otherText).join("\n").slice(0, 10000);
-  return { url: page.url(), title: info.title, scrollY: info.scrollY, elements, text,
+  if (url !== page.url()) throw new RunError("navigation", "The page changed during observation.");
+  return { url, title: info.title, scrollY: info.scrollY, elements, text,
     headings: headings.sort(visibleFirst).slice(0, 12).map(h => h.name) };
 }
 
@@ -127,4 +142,52 @@ export async function waitForCondition(page: Page, args: unknown, ids: Set<numbe
     return;
   }
   await page.getByText(condition.text).filter({ visible: true }).first().waitFor({ state: "visible", timeout });
+}
+
+// A retry is allowed only for an explicit read-only navigation. Never replay a
+// click, submission, approval, or challenge. Browser routing checks every request.
+export async function navigate(page: Page, url: string, domains: string[], signal: AbortSignal, onRetry?: () => void) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    await assertSafeUrl(url, domains);
+    signal.throwIfAborted();
+    try {
+      const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+      const status = response?.status() ?? 200;
+      if (status < 400) return;
+      if ([401, 403, 429].includes(status)) {
+        throw new RunError("blocked", `Site refused access (HTTP ${status}). Choose another allowed source.`);
+      }
+      if (attempt || ![502, 503, 504].includes(status)) {
+        throw new RunError("navigation", `Navigation returned HTTP ${status}. Check the URL or use another source.`);
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof RunError) throw error;
+      const transient = error instanceof errors.TimeoutError || (error instanceof Error && /ERR_(CONNECTION_RESET|TIMED_OUT|NETWORK_CHANGED)/.test(error.message));
+      if (attempt || !transient) {
+        if (error instanceof errors.TimeoutError) throw new RunError("timeout", "Navigation timed out. Try another source.");
+        throw new RunError("navigation", "The page could not be opened. Check the network and allowed domains.");
+      }
+    }
+    onRetry?.();
+    await delay(400, undefined, { signal });
+  }
+}
+
+export async function observe(page: Page, status: () => number | undefined, signal: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const observation = await snapshot(page);
+      const issue = pageProblem(observation, status());
+      if (issue !== "blank" || attempt > 0) return { ...observation, issue };
+    } catch (error) {
+      const navigating = error instanceof RunError && error.code === "navigation" ||
+        error instanceof Error && /Execution context was destroyed|Cannot find context with specified id/.test(error.message);
+      if (attempt || !navigating) throw error;
+    }
+    // Let asynchronous content render without reloading the URL or submitting again.
+    await delay(700, undefined, { signal });
+  }
 }

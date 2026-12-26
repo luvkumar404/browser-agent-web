@@ -7,6 +7,7 @@ export const createRunSchema = z.object({
   startUrl: z.string().url().max(2048).optional(),
   mode: z.enum(["demo", "live"]).default("live"),
   config: z.object({
+    approvalTimeoutMs: z.number().int().min(5000).max(300000).optional(),
     vision: z.boolean().optional(),
     maxSteps: z.number().int().min(1).max(50).default(25),
     allowedDomains: z.array(domainSchema).max(20).default([]),
@@ -36,7 +37,7 @@ const argsSchemas: Record<string, z.ZodType> = {
   ]),
   wait_for: waitSchema,
   ask_user: z.object({ question: z.string().trim().min(1).max(1000), kind: z.enum(["approval", "clarification"]).default("approval") }),
-  finish: z.object({ result: z.unknown().refine(v => v !== undefined), success: z.boolean() }),
+  finish: z.object({ result: z.unknown().refine(v => v !== undefined), success: z.boolean(), sources: z.unknown().optional() }),
 };
 export function parseAction(value: unknown) {
   const action = z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()), summary: z.string().min(1).max(500) }).parse(value);

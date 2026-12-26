@@ -6,15 +6,15 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
-import { observedTarget, snapshot, waitForCondition } from "../lib/browser";
+import { navigate, observe, observedTarget, snapshot, waitForCondition } from "../lib/browser";
 import { initialize, saveRun, getRun, dataDir } from "../lib/store";
 import { enqueue, decideApproval, cancelRun } from "../lib/runner";
 import { DEMO_TASK, terminal, type Run } from "../lib/types";
 
 process.env.BROWSER_DATA_DIR = path.resolve("artifacts", `integration-${Date.now()}`);
-async function makeRun(maxSteps = 25, mode: Run["mode"] = "demo") {
+async function makeRun(maxSteps = 25, mode: Run["mode"] = "demo", task = DEMO_TASK) {
   await initialize();
-  const r: Run = { id: randomUUID(), task: DEMO_TASK, mode, status: "queued", config: { maxSteps, allowedDomains: [], tokenBudget: 30000, timeoutMs: 30000 }, steps: [], approvals: [], events: [], tokensIn: 0, tokensOut: 0, createdAt: new Date().toISOString() };
+  const r: Run = { id: randomUUID(), task, mode, status: "queued", config: { maxSteps, allowedDomains: [], tokenBudget: 30000, timeoutMs: 30000 }, steps: [], approvals: [], events: [], tokensIn: 0, tokensOut: 0, createdAt: new Date().toISOString() };
   await saveRun(r, "run.queued"); enqueue(r.id); return r;
 }
 async function until(r: Run, predicate: (r: Run) => boolean) {
@@ -210,4 +210,98 @@ test("standalone CLI runs the offline demo with approval and emits JSON on stdou
   assert.equal(result.status, "succeeded");
   assert.equal(result.steps, 5);
   assert.equal(result.result.books[0].title, "The Creative Act");
+});
+
+test("temporary GET failures retry once, blank pages settle, access refusals do not retry", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const signal = new AbortController().signal;
+  let requests = 0;
+  // Intercept all traffic in Chromium. The numeric host only exercises local URL validation.
+  const url = "https://8.8.8.8/items";
+  await page.route("**/*", async route => {
+    requests++;
+    if (requests === 2) return route.fulfill({ contentType: "text/html", body: '<body><script>setTimeout(() => document.body.innerText = "Available", 250)</script>' });
+    return route.fulfill({ status: requests === 1 ? 503 : 403, body: "Unavailable" });
+  });
+  await navigate(page, url, [], signal);
+  const observation = await observe(page, () => 200, signal);
+  assert.equal(observation.text, "Available");
+  assert.equal(observation.issue, undefined);
+  assert.equal(requests, 2);
+  await assert.rejects(navigate(page, url, [], signal), /refused access/);
+  assert.equal(requests, 3);
+  await assert.rejects(navigate(page, url, ["example.com"], signal), /allowlist/);
+  assert.equal(requests, 3);
+});
+
+test("an unsupported iPhone answer gets feedback and cannot turn into a successful run", async t => {
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)).messages[1].content);
+    const action = { tool: "finish", args: { success: true, result: "The iPhone 17 Pro has not been released yet." }, summary: "Finish" };
+    return Response.json({ usage: { prompt_tokens: 100, completion_tokens: 50 }, choices: [{ message: { tool_calls: [
+      { function: { name: "browser_action", arguments: JSON.stringify(action) } },
+    ] } }] });
+  });
+  const run = await makeRun(5, "live", "Find the cheapest price of iPhone 17 Pro");
+  await until(run, r => r.events.at(-1)?.type === "run.finished");
+  assert.equal(requests.length, 2);
+  assert.match(requests[1], /Unable to verify/);
+  assert.equal(run.status, "failed");
+  assert.equal(run.failureCode, "unverified");
+  assert.equal(run.result, undefined);
+  assert.ok(run.steps.every(s => s.result?.success === false));
+});
+
+test("repeated domain failures reach the model and stop before a third identical action", async t => {
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)).messages[1].content);
+    const action = { tool: "navigate", args: { url: "http://localhost/" }, summary: "Read page" };
+    return Response.json({ usage: { prompt_tokens: 100, completion_tokens: 50 }, choices: [{ message: { tool_calls: [
+      { function: { name: "browser_action", arguments: JSON.stringify(action) } },
+    ] } }] });
+  });
+  const run = await makeRun(5, "live", "Check a page");
+  await until(run, r => r.events.at(-1)?.type === "run.finished");
+  assert.equal(JSON.parse(requests[1]).history[0].result.code, "domain");
+  assert.equal(run.steps.length, 2);
+  assert.equal(run.failureCode, "loop");
+});
+
+test("a live run compares observed prices across two intercepted Chromium pages", async t => {
+  const sources = ["₹1,34,900", "₹125,000"].map((price, index) => ({
+    url: index ? "https://8.8.4.4/item" : "https://8.8.8.8/item",
+    product: "iPhone 17 Pro", quote: `iPhone 17 Pro ${price}`, price,
+  }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  t.mock.method(chromium, "launch", async () => browser);
+  t.mock.method(browser, "newContext", async () => context);
+  // Page routes intercept the fixtures before the normal context network handler.
+  context.on("page", page => void page.route("**/*", route => {
+    const offer = sources.find(s => s.url === route.request().url());
+    return offer ? route.fulfill({ contentType: "text/html; charset=utf-8", body: `<p>${offer.quote}</p>` }) : route.abort();
+  }));
+  const actions = [
+    ...sources.map(({ url }) => ({ tool: "navigate", args: { url } })),
+    { tool: "finish", args: { success: true, result: "Unsupported model summary", sources: JSON.stringify(sources) } },
+  ];
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const action = actions[requests.length];
+    requests.push(JSON.parse(String(init.body)).messages[1].content);
+    return Response.json({ usage: { prompt_tokens: 100, completion_tokens: 50 }, choices: [{ message: { tool_calls: [
+      { function: { name: "browser_action", arguments: JSON.stringify({ ...action, summary: "Compare offers" }) } },
+    ] } }] });
+  });
+  const run = await makeRun(3, "live", "Find the cheapest price of iPhone 17 Pro");
+  await until(run, r => r.events.at(-1)?.type === "run.finished");
+  assert.equal(run.status, "succeeded", run.failureReason);
+  assert.equal(run.sources?.length, 2);
+  assert.match((run.result as { summary: string }).summary, /₹125,000/);
+  assert.equal(JSON.parse(requests[2]).observation.previousSources.length, 2);
 });
