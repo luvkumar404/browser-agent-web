@@ -25,6 +25,8 @@ Complete [web setup](../README.md#web-setup), set `GEMINI_API_KEY`, and restart 
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Unset | Required for live model calls; server-side only |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model supporting function calling (default disables thinking to fit the turn budget) |
+| `GEMINI_FALLBACK_MODEL` | Automatic on the Google endpoint | Alternate model on the same endpoint. Set an empty value to disable |
+| `MODEL_PRICES_USD` | Built-in rates | JSON object mapping model names to USD per million input and output tokens |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Google Gemini API compatibility endpoint |
 | `BROWSER_DATA_DIR` | `.data` | Offline CLI records and screenshots |
 | `BROWSER_DENIED_DOMAINS` | Empty | Comma-separated global domain denylist, including subdomains |
@@ -45,7 +47,29 @@ Requests go to Google using its [Gemini API compatibility endpoint](https://ai.g
 - Screenshots before approval and after completed actions, plus text, table and JSON results with copy and download controls.
 - Owner-scoped PostgreSQL history and replay. Each atomic run snapshot contains steps, approvals and event metadata. Startup fails interrupted runs and expires pending approvals.
 - Two concurrent browser runs, a maximum of ten outstanding runs, and a workspace-wide limit of 50 runs per rolling 24 hours.
-- Defaults of 25 steps, five minutes, and 30,000 tokens. The model request uses a conservative byte estimate to reserve the next turn’s input and output. The runner tracks reported usage. Dollar costs are not calculated.
+- Defaults of 25 steps, five minutes, and 30,000 tokens. The model request uses a conservative byte estimate to reserve the next turn’s input and output. The runner tracks reported usage and stores a model cost estimate per call.
+
+## Workspace tools
+
+### Templates and schedules
+
+A template belongs to one Clerk user. Save it from the composer and open **Templates** to load it back into the composer. Reusing a template does not launch a run. Visual consent resets each time. Saving a template never grants approval for actions.
+
+Schedule one occurrence, every 24 hours, or every 7 days. The picker uses your local time. The database stores UTC instants, so daylight saving changes can shift the displayed hour. The server checks due tasks every 15 seconds while running, including while the owner is signed out. It verifies account availability with Clerk and applies normal user, IP, workspace and queue limits. The IP bucket uses the address from schedule creation. Admission and schedule advancement share a database transaction. After downtime, a missed schedule runs once and skips additional missed intervals. Unavailable accounts, quota failures and dispatch errors pause the schedule. Reschedule it from Templates.
+
+Normal execution limits and approval timeouts apply. Check History for prompts. Scheduled runs can incur charges even if nobody is watching. Stop a schedule to prevent future launches. Cancel any run already started separately. Deleting a template removes its schedule.
+
+### History and sharing
+
+Search and filters apply to the owner's run summaries. Clearing history affects all terminal runs, including those hidden by filters. Deletion immediately strips the task, steps, approvals, results and links from PostgreSQL. A minimal accounting record remains for usage and quotas. The server removes authenticated images from Cloudinary in batches of 20 runs every minute and retries failed cleanup. The private image route denies access immediately.
+
+A replay exposes the task, step summaries, tool names, durations, outcomes and final result. Review these fields before creating a link. The replay omits raw tool arguments, intermediate outputs, approval records, screenshot paths and identity fields. Sensitive information could still appear in shared text. Anyone with the link can view it until expiry, replacement, revocation or deletion. The app sends the random token from the URL fragment in a POST body. PostgreSQL stores its hash and a seven-day expiration. Only one link per run is active. To recover a lost link, generate a replacement. Revocation prevents future retrieval and cannot retract copies already seen or downloaded.
+
+### Model fallback and costs
+
+On the standard Gemini endpoint, the fallback is `gemini-3.5-flash-lite` or `gemini-3.1-flash-lite` if the primary is already 3.5 Flash-Lite. A custom endpoint needs an explicit fallback. An empty setting or one matching the primary disables switching. A temporary network error, slow response, HTTP 429 or server error can switch the rest of the run to the alternate model. Both attempts share a 90-second deadline. The primary gets up to 45 seconds when a fallback is available. The model request can be retried without replaying browser actions. The inspector identifies the alternate model.
+
+Usage groups calls by model and run creation date. Estimates multiply token counts by configured rates at execution time. Built-in estimates use [Google's standard Gemini pricing](https://aistudio.google.com/docs/pricing) for supported models. Override them with `MODEL_PRICES_USD` in the environment, for example `{"my-model":[0.30,2.50]}`. Reported counts are preferred. Missing counts use the conservative budget estimate. Older runs and unrecognized models can have unpriced tokens. The dashboard identifies these separately. Free allowances, discounts, caching, storage and hosting are excluded.
 
 ## Phase 2 reliability
 
@@ -88,13 +112,20 @@ Example action arguments
 | POST | `/api/runs/:id/cancel` | Cancel and close the browser |
 | POST | `/api/runs/:id/approvals/:approvalId` | `{ decision: "approved" or "rejected", answer?: string }` (answer required only for approved clarifications) |
 | GET | `/api/runs/:id/screenshots/:index` | Recorded screenshot |
+| POST | `/api/runs/:id/delete`, `/api/runs/clear` | Remove one terminal run or all terminal history |
+| GET, POST | `/api/runs/:id/share` | Inspect expiry or send `{ action: "create" or "revoke" }` |
+| POST | `/api/replay` | Read-only public projection with `{ token }` |
+| GET | `/api/usage` | Per-run usage records including deleted runs |
+| GET, POST | `/api/templates` | List or save `{ name, input }` using run creation fields |
+| POST | `/api/templates/:id/schedule` | `{ nextAt, repeat }` with an ISO timestamp or null and once, daily or weekly |
+| POST | `/api/templates/:id/delete` | Delete template and stop its schedule |
 | GET | `/health` | Database readiness and model configuration status |
 
 `config` accepts `vision` (optional boolean), `maxSteps` (1–50), `allowedDomains` (up to 20 exact hostnames), `tokenBudget` (2,000–100,000), `approvalTimeoutMs` (5,000–300,000), and `timeoutMs` (10,000–300,000). Each SSE `snapshot` event contains the current complete run, allowing reconnection without missing steps. The run also contains a revisioned event log. See the [PRD](../PRD.md) for the planned event model.
 
 Run one Express process per Neon database. The in-memory queue and approval state belong to this process. Start the app using the npm scripts so that Express starts before the UI accepts requests. Existing local records remain outside the web service.
 
-All run routes require a Clerk session issued for `APP_ORIGIN`. Send `Authorization: Bearer <session-token>`, including on SSE requests. Each stream ends on session token expiry or terminal status. The client reconnects with a current token. Screenshot GET requests also accept the same-origin Clerk session cookie for image elements and new tabs. Missing or invalid authentication returns 401. Unknown and other users' runs both return 404. The service signs a 60-second Cloudinary authenticated download only after checking ownership. It proxies JPEG bytes with private, no-store caching. Tokens and signed download URLs are never written to run data.
+All API routes except the public replay endpoint require a Clerk session issued for `APP_ORIGIN`. Send `Authorization: Bearer <session-token>`, including on SSE requests. Each stream ends on session token expiry or terminal status. The client reconnects with a current token. Screenshot GET requests also accept the same-origin Clerk session cookie for image elements and new tabs. Missing or invalid authentication returns 401. Unknown and other users' runs both return 404. The service signs a 60-second Cloudinary authenticated download only after checking ownership. It proxies JPEG bytes with private, no-store caching. Tokens and signed download URLs are never written to run data.
 
 ### Run creation limits
 

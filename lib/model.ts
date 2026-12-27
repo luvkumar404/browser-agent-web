@@ -115,6 +115,74 @@ function prepareMessages(run: Run, observation: Observation, extracting: boolean
   }
 }
 
+// Snapshot the estimated paid-tier USD charge at request time. Rates can
+// be overridden for a different billing plan or a custom compatible endpoint.
+function account(run: Run, model: string, input: number, output: number) {
+  const defaults = new Map<string, number[]>([
+    ["gemini-2.5-flash", [0.30, 2.50]], ["gemini-2.5-flash-lite", [0.10, 0.40]],
+    ["gemini-3.1-flash-lite", [0.25, 1.50]],
+    ["gemini-3.5-flash-lite", [0.30, 2.50]],
+    ["gemini-3.8-flash", Date.now() < Date.UTC(2027, 0, 1) ? [0.75, 3.75] : [1.50, 7.50]],
+  ]);
+  let rates = defaults.get(model);
+  if (process.env.MODEL_PRICES_USD) {
+    try {
+      const custom = JSON.parse(process.env.MODEL_PRICES_USD);
+      if (Object.hasOwn(custom, model)) rates = custom[model];
+    } catch { rates = undefined; }
+  }
+  const cost = Array.isArray(rates) && rates.length === 2 && rates.every(n => Number.isFinite(n) && n >= 0)
+    ? (input * rates[0] + output * rates[1]) / 1e6 : null;
+  (run.usage ??= []).push({ model, input, output, cost });
+  run.tokensIn += input;
+  run.tokensOut += output;
+}
+
+export function fallbackFor(primary: string) {
+  const standard = !process.env.GEMINI_BASE_URL ||
+    process.env.GEMINI_BASE_URL.replace(/\/$/, "") === "https://generativelanguage.googleapis.com/v1beta/openai";
+  const automatic = primary === "gemini-3.5-flash-lite" ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
+  const alternative = process.env.GEMINI_FALLBACK_MODEL?.trim() ?? (standard ? automatic : undefined);
+  return alternative && alternative !== primary ? alternative : undefined;
+}
+
+async function complete(run: Run, signal: AbortSignal, payload: object) {
+  const model = run.fallbackModel || process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const fallback = run.fallbackModel ? undefined : fallbackFor(model);
+  const endpoint = process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+  const deadline = AbortSignal.any([signal, controller.signal]);
+  try {
+    for (const candidate of fallback ? [model, fallback] : [model]) {
+      deadline.throwIfAborted();
+      const canSwitch = !!fallback && candidate === model;
+      // Give a slow primary half the shared deadline. Never replay browser actions.
+      const attempt = canSwitch ? AbortSignal.any([deadline, AbortSignal.timeout(requestTimeoutMs / 2)]) : deadline;
+      if (candidate !== model) run.fallbackModel = candidate;
+      try {
+        const response = await requestCompletion(endpoint, JSON.stringify({
+          ...payload, model: candidate,
+          reasoning_effort: candidate.startsWith("gemini-2.5-flash") ? "none" : "low",
+        }), attempt);
+        if (response.ok) return { body: await response.json(), model: candidate };
+        await response.body?.cancel();
+        if (canSwitch && (response.status === 429 || response.status >= 500)) continue;
+        throw new ModelError(httpFailure(response.status, candidate));
+      } catch (error) {
+        signal.throwIfAborted();
+        const timeout = attempt.aborted || (error instanceof Error && error.name === "TimeoutError");
+        if (canSwitch && !deadline.aborted && (timeout || error instanceof TypeError)) continue;
+        if (timeout) throw new ModelTimeoutError(`Gemini (${candidate}) did not respond within ${requestTimeoutMs / 1000} seconds. Check your connection and try again.`);
+        if (error instanceof TypeError) throw new ModelError(`Could not reach Gemini (${candidate}). Check your connection and GEMINI_BASE_URL.`);
+        if (error instanceof SyntaxError) throw new ModelError("Gemini returned invalid JSON. Check GEMINI_BASE_URL.");
+        throw error;
+      }
+    }
+    throw new ModelError("No model available.");
+  } finally { clearTimeout(timer); }
+}
+
 async function callModel(run: Run, observation: Observation, signal: AbortSignal, schema?: unknown, image?: Buffer) {
   const tool = schema ? {
     name: "return_extraction", description: "Return data from this observation.",
@@ -127,36 +195,13 @@ async function callModel(run: Run, observation: Observation, signal: AbortSignal
     { type: "text", text: messages[1].content },
     { type: "image_url", image_url: { url: `data:image/jpeg;base64,${image.toString("base64")}` } },
   ] }] : messages;
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-  const endpoint = process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai";
-  signal.throwIfAborted();
-  const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), requestTimeoutMs);
-  const requestSignal = AbortSignal.any([signal, deadline.signal]);
-  let body;
-  try {
-    const response = await requestCompletion(endpoint, JSON.stringify({
-      model, messages: payload, max_completion_tokens: 1000, parallel_tool_calls: false,
-      // Gemini 3 and newer cannot disable thinking.
-      reasoning_effort: model.startsWith("gemini-2.5-flash") ? "none" : "low",
-      tool_choice: { type: "function", function: { name: tool.name } },
-      tools: [{ type: "function", function: tool }],
-    }), requestSignal);
-    if (!response.ok) throw new ModelError(httpFailure(response.status, model));
-    body = await response.json();
-  } catch (error) {
-    signal.throwIfAborted();
-    if (deadline.signal.aborted || (error instanceof Error && error.name === "TimeoutError")) {
-      throw new ModelTimeoutError(`Gemini (${model}) did not respond within ${requestTimeoutMs / 1000} seconds. Check your connection and try again.`);
-    }
-    if (error instanceof TypeError) throw new ModelError(`Could not reach Gemini (${model}). Check your connection and GEMINI_BASE_URL.`);
-    if (error instanceof SyntaxError) throw new ModelError("Gemini returned invalid JSON. Check GEMINI_BASE_URL.");
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-  run.tokensIn += body.usage?.prompt_tokens ?? inputBound;
-  run.tokensOut += body.usage?.completion_tokens ?? 1000;
+  const { body, model } = await complete(run, signal, {
+    messages: payload, max_completion_tokens: 1000, parallel_tool_calls: false,
+    tool_choice: { type: "function", function: { name: tool.name } },
+    tools: [{ type: "function", function: tool }],
+  });
+  if (!body || typeof body !== "object") throw new ModelError("Gemini returned an invalid response.");
+  account(run, typeof body.model === "string" ? body.model : model, body.usage?.prompt_tokens ?? inputBound, body.usage?.completion_tokens ?? 1000);
   const calls = body.choices?.[0]?.message?.tool_calls;
   if (!Array.isArray(calls) || calls.length !== 1 || calls[0]?.function?.name !== tool.name) {
     throw new ModelError("The model must return exactly one " + (schema ? "extraction." : "browser action."));

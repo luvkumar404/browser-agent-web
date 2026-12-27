@@ -25,6 +25,8 @@ try {
       const session = {id:"sess_test",status:"active",user,lastActiveToken:{jwt:{claims:{sub:user.id}}},getToken:async()=>${JSON.stringify(token)}};
       const resources = {session, user, client:{sessions:[session]}, organization:null};
       window.Clerk = {...resources, loaded:true, status:"ready", __internal_lastEmittedResources:resources,
+        openUserProfile(){window.document.title="Profile opened"},
+        async signOut(){window.document.title="Signed out"},
         addListener(fn){fn(resources);return ()=>{}}, on(event,fn){if(event==="status")fn("ready")},off(){}};
     }`,
   }));
@@ -66,8 +68,28 @@ try {
   await page.getByRole("dialog").waitFor();
   await page.getByLabel("Maximum steps").fill("12");
   await page.getByLabel("Approval timeout in seconds").fill("45");
+  const dialog = page.getByRole("dialog");
+  await button("Done").click();
+  await button("Account").click();
+  await button("Manage account").click();
+  await page.waitForFunction(() => document.title === "Profile opened");
+  await button("Account").click();
+  await button("Sign out").click();
+  await page.waitForFunction(() => document.title === "Signed out");
+  await button("Close").click();
+  await button("Save template").click();
+  await dialog.getByLabel("Template name").fill("Book shortlist");
+  await dialog.getByRole("button", { name: "Save template" }).click();
+  await button("Schedule").click();
+  await dialog.getByLabel("Repeat").selectOption("weekly");
+  await button("Save schedule").click();
+  await page.getByText(/Next run .*weekly/).waitFor();
+  await page.screenshot({ path: "artifacts/templates.png" });
+  await button("Stop schedule").click();
+  await dialog.getByRole("button", { name: "Stop schedule" }).click();
+  await button("Schedule").waitFor();
+  await button("Use template").click();
   const creation = page.waitForRequest(request => request.url().endsWith("/api/runs") && request.method() === "POST");
-  await page.getByRole("button", { name: "Done", exact: true }).click();
   await button("Run").click();
   assert.equal((await creation).postDataJSON().config.approvalTimeoutMs, 45000);
   assert.equal((await creation).postDataJSON().config.maxSteps, 12);
@@ -81,9 +103,36 @@ try {
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "JSON", exact: true }).click();
   const download = await downloadEvent; assert.match(download.suggestedFilename(), /^run-.*\.json$/);
+  await button("Share replay").click();
+  await button("Create link").click();
+  const replayUrl = await dialog.getByLabel("Replay link").inputValue();
+  const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  guest.setDefaultTimeout(10000);
+  await guest.goto(replayUrl);
+  await guest.getByText("Step 1 of 5").waitFor();
+  await guest.getByRole("button", { name: "Next", exact: true }).click();
+  await guest.getByText("Step 2 of 5").waitFor();
+  await guest.screenshot({ path: "artifacts/public-replay.png" });
+  assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await button("Revoke link").click();
+  await dialog.getByText("Link revoked.").waitFor();
+  await guest.reload();
+  await guest.getByText(/Replay unavailable/).waitFor();
+  await guest.close();
+  await button("Close").click();
+  await button("Usage").click();
+  await page.getByLabel("Usage period").selectOption("7");
+  await page.getByText("1 run", { exact: true }).waitFor();
+  await page.screenshot({ path: "artifacts/usage.png" });
   await button("History").click();
   await page.getByRole("heading", { name: "History" }).waitFor();
-  await page.getByRole("row").filter({ hasText: "Demo" }).first().getByRole("button").click();
+  await page.getByLabel("Search history").fill("no match");
+  await page.getByText("No matching runs.").waitFor();
+  await page.getByLabel("Search history").fill("books");
+  await page.getByLabel("Filter by mode").selectOption("demo");
+  await page.getByLabel("Filter by status").selectOption("succeeded");
+  await page.screenshot({ path: "artifacts/history.png" });
+  await page.getByRole("row").filter({ hasText: "Demo" }).first().getByRole("button", { name: /Demo/ }).click();
   await page.getByRole("tab", { name: "Browser", exact: true }).click();
   const image = page.getByRole("img", { name: /Browser screenshot/ }).first();
   await image.waitFor();
@@ -113,6 +162,20 @@ try {
   await steps.first().getByRole("button").click();
   assert.ok((await image.getAttribute("src"))?.endsWith("/1"));
   await button("New task").click();
+  await button("Open menu").click();
+  await button("History").click();
+  await page.getByLabel("Filter by status").selectOption("cancelled");
+  await button("Delete run").click();
+  await dialog.getByRole("button", { name: "Delete run" }).click();
+  await page.getByText("No matching runs.").waitFor();
+  await button("Clear history").click();
+  await dialog.getByRole("button", { name: "Clear history" }).click();
+  await page.locator("main").getByText("No runs yet.").waitFor();
+  await button("Open menu").click();
+  await button("Templates").click();
+  await button("Delete template Book shortlist").click();
+  await dialog.getByRole("button", { name: "Delete template" }).click();
+  await button("Create a task").click();
   // Simulate a live run without contacting the provider or consuming credits.
   const run = {
     id: "timeout-test", mode: "live", status: "queued", config: { maxSteps: 25, allowedDomains: [] }, createdAt: new Date().toISOString(),

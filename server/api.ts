@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler } from "express";
 import { z } from "zod";
+import { workspace, readReplay, historyActions } from "./workspace";
 import { createRun } from "../lib/create-run";
 import { AdmissionError } from "../lib/run-limits";
 import { cancelRun, decideApproval } from "../lib/runner";
@@ -32,8 +33,10 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
   });
 
   const api = express.Router();
-  app.use("/api/runs", api);
-  api.use(async (req, res, next) => {
+  app.post("/api/replay", express.json({ limit: 512, inflate: false }), readReplay(jobs));
+  const secured = express.Router();
+  app.use("/api", secured);
+  secured.use(async (req, res, next) => {
     res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
     if (req.get("origin") && req.get("origin") !== origin) {
       res.status(403).json({ error: "Cross-origin requests are blocked." });
@@ -42,7 +45,7 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
     // Image elements and full-size links use the same-origin Clerk cookie.
     // All other requests, including SSE, require a bearer token.
     const header = req.get("authorization");
-    const image = req.method === "GET" && /^\/[^/]+\/screenshots\/[^/]+$/.test(req.path);
+    const image = req.method === "GET" && /^\/runs\/[^/]+\/screenshots\/[^/]+$/.test(req.path);
     const token = header ? /^Bearer (\S+)$/i.exec(header)?.[1]
       : image && req.headers.cookie?.match(/(?:^|;\s*)__session=([^;]+)/)?.[1];
     try {
@@ -54,7 +57,10 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
     }
     next();
   });
-  api.use(express.json({ limit: 16000, inflate: false }));
+  secured.use(express.json({ limit: 16000, inflate: false }));
+  secured.use(workspace(jobs));
+  secured.use("/runs", api);
+  historyActions(api, jobs);
   api.get("/", async (_req, res) => {
     res.json(await jobs.db.list(res.locals.session.userId));
   });
@@ -81,8 +87,8 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
   api.param("id", async (_req, res, next, id: string) => {
     const userId = res.locals.session.userId;
     if (z.uuid().safeParse(id).success) {
-      const job = jobs.owned(userId, id);
-      const run = job?.latest ?? await jobs.db.get(userId, id);
+      const job = jobs.owned(userId, id.toLowerCase());
+      const run = job && !terminal(job.latest.status) ? job.latest : await jobs.db.get(userId, id);
       if (run) {
         res.locals.run = run;
         res.locals.job = job;
@@ -123,6 +129,7 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
     res.type("image/jpeg").send(bytes);
   });
   api.use((_req, res) => { res.sendStatus(404); });
+  secured.use((_req, res) => { res.sendStatus(404); });
   const errors: ErrorRequestHandler = (error, _req, res, next) => {
     if (res.headersSent) return next(error);
     if (error instanceof AdmissionError) {

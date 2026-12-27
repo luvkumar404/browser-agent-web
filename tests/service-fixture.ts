@@ -15,6 +15,9 @@ export async function fixture(withUi = false) {
   if (await db.client.run.count()) throw new Error("Use an empty test database.");
   const images = new Map<string, Buffer>();
   const media: Screenshots = {
+    async remove(id) {
+      for (const key of images.keys()) if (key.startsWith(id + "/")) images.delete(key);
+    },
     async upload(id, index, bytes) { images.set(id + "/" + index, bytes); },
     async read(id, index) { return images.get(id + "/" + index) ?? null; },
   };
@@ -48,6 +51,7 @@ export async function fixture(withUi = false) {
       server.close();
       server.closeAllConnections();
       await jobs.stop();
+      await db.client.template.deleteMany({ where: { userId: { in: ["user_fixture_a", "user_fixture_b"] } } });
       await db.client.run.deleteMany({ where: { userId: { in: ["user_fixture_a", "user_fixture_b"] } } });
       await db.client.$disconnect();
       await ui?.close();

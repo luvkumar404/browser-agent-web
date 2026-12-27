@@ -128,3 +128,27 @@ test("action schema describes structured citations and normalizes double-escaped
   const action = await decide({ ...run(), task: "Find the price of Blue Top" }, {}, new AbortController().signal);
   assert.deepEqual(action.args.sources, [{ url: "https://example.com/", quote: "Blue Top Rs. 500" }]);
 });
+
+test("provider fallback persists for subsequent decisions and records per-model estimates", async t => {
+  const { totals } = await import("../lib/workspace");
+  process.env.GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+  t.after(() => { delete process.env.GEMINI_FALLBACK_MODEL; });
+  const models: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const { model } = JSON.parse(String(init.body));
+    models.push(model);
+    if (models.length === 1) return new Response(null, { status: 429 });
+    return Response.json({ usage: { prompt_tokens: 1000, completion_tokens: 20 }, choices: [{ message: {
+      tool_calls: [{ function: { name: "browser_action", arguments: JSON.stringify({
+        tool: "finish", args: { result: "Done", success: true }, summary: "Return result",
+      }) } }],
+    } }] });
+  });
+  const r = run();
+  await decide(r, {}, new AbortController().signal);
+  await decide(r, {}, new AbortController().signal);
+  assert.deepEqual(models, ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
+  assert.equal(totals([r]).cost, 0.0007);
+  assert.equal(totals([r]).input, 2000);
+  assert.equal(totals([{ ...r, usage: undefined }]).unpriced, 2040);
+});
