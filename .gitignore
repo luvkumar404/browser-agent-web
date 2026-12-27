@@ -35,7 +35,7 @@ Thumbs.db
 *.pfx
 
 # Local tools and generated design previews
-/.agents/skills/
+/.agents/
 /.taste-skill/
 /.eslintcache
 /.cache/
