@@ -15,7 +15,7 @@ process.env.BROWSER_DATA_DIR = path.resolve("artifacts", `integration-${Date.now
 async function makeRun(maxSteps = 25, mode: Run["mode"] = "demo", task = DEMO_TASK) {
   await initialize();
   const r: Run = { id: randomUUID(), task, mode, status: "queued", config: { maxSteps, allowedDomains: [], tokenBudget: 30000, timeoutMs: 30000 }, steps: [], approvals: [], events: [], tokensIn: 0, tokensOut: 0, createdAt: new Date().toISOString() };
-  await saveRun(r, "run.queued"); enqueue(r.id); return r;
+  await saveRun(r, "run.queued"); void enqueue(r); return r;
 }
 async function until(r: Run, predicate: (r: Run) => boolean) {
   const deadline = Date.now() + 25000;
@@ -355,7 +355,7 @@ test("a same-URL control change during approval forces a new decision without cl
     ] } }] });
   });
   let page: import("playwright").Page;
-  await runNow(r.id, {
+  await runNow(r, {
     async onPage(p) {
       page = p;
       await page.route("**/*", route => route.fulfill({ contentType: "text/html",
@@ -370,4 +370,26 @@ test("a same-URL control change during approval forces a new decision without cl
   assert.equal(r.steps[0].result?.code, "navigation");
   assert.match(requests[1], /fresh approval/);
   assert.equal(r.result, "Buy now");
+});
+
+test("Chromium blocks redirects and nested resources targeting a local listener", async t => {
+  const { createServer } = await import("node:http");
+  const { openBrowser } = await import("../lib/browser");
+  const { createRun } = await import("../lib/create-run");
+  let hits = 0;
+  const listener = createServer((_req, res) => { hits++; res.end("private"); });
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(() => { listener.close(); });
+  const address = listener.address();
+  assert.ok(address && typeof address === "object");
+  const privateUrl = "http://127.0.0.1:" + address.port;
+  const { browser, page } = await openBrowser(createRun({ task: "Test that a redirect is blocked" }));
+  t.after(() => browser.close());
+  await page.route("http://8.8.8.8/page", route => route.fulfill({ contentType: "text/html", body: `<img src="${privateUrl}/image">` }));
+  await page.goto("http://8.8.8.8/page");
+  // Supply the first response directly so the redirect is handled by Chromium.
+  await page.route("http://8.8.8.8/redirect", route => route.fulfill({ status: 302, headers: { location: privateUrl } }));
+  await assert.rejects(page.goto("http://8.8.8.8/redirect", { timeout: 5000 }));
+  assert.equal(hits, 0);
 });

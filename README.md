@@ -1,37 +1,47 @@
 # <img src="app/icon.svg" width="34" height="34" alt="" align="absmiddle"> Browser Agent
 
-Run a browser task from a local web app or the command line. Watch Chromium work step by step, approve interactions, and export the result as JSON.
+Run a browser task from a signed-in web workspace or the offline CLI. Watch Chromium work step by step, approve interactions, and export the result as JSON.
 
 [Quick start](#quick-start) · [Tech stack](#tech-stack) · [Architecture](#architecture) · [Folder structure](#folder-structure) · [Reference](docs/reference.md) · [License](#license)
 
 ## Quick start
 
-Use **Node.js 22+** and **npm**. From the repository root, run these commands.
+Use Node.js 22 LTS or 24 LTS with npm. Install dependencies and Chromium.
 
 ```sh
 npm ci
 npx playwright install chromium
+```
+
+For an offline demo, run `npm run agent -- --demo` and enter `yes` when prompted. The CLI uses its own local directory and needs no cloud accounts for this demo.
+
+### Web setup
+
+1. Add the values from [`.env.example`](.env.example) to the root `.env` or export them in your shell. Preserve existing values. Prisma CLI reads `.env`. The app also loads `.env.local`.
+2. Configure a Clerk application with hosted sign-in and a return URL matching `APP_ORIGIN`. Set its publishable key before building and keep the secret key server-side.
+3. Use a dedicated Neon PostgreSQL database. Set `DATABASE_URL` to its pooled connection string and `DIRECT_URL` to the direct connection string, both with TLS. Set all three Cloudinary credentials for authenticated image uploads.
+4. Apply the migration and start one long-lived process.
+
+```sh
+npm run db:migrate
 npm run dev
 ```
 
-Open [127.0.0.1:3000](http://127.0.0.1:3000).
+Open [127.0.0.1:3000](http://127.0.0.1:3000) or your configured origin and sign in. Choose **Demo → Run** and approve the reading list. The web demo uses database and screenshot storage but requires no model key. **Live** requires `GEMINI_API_KEY` and may incur charges. For production use `npm run build` followed by `npm start`.
 
-- **Demo** · Choose **Demo → Run** and approve the reading list when prompted. The scripted task uses a sample book catalog and needs no API key.
-- **Live** · Copy [`.env.example`](.env.example) to `.env.local`, set `GEMINI_API_KEY`, and restart the server. Choose **Live**, enter a task and an optional website, then select **Run**. Gemini usage may incur charges.
-- **CLI** · Run `npm run agent -- --demo` and enter `yes` when prompted. The CLI works with the web server stopped.
-
-Try a live task on [example.com](https://example.com) with the prompt “Return the page title and the destination of its main link.”
-
-> **Keep this workspace local.** Runs share one history. Tasks and screenshots are stored unencrypted on disk. Use public pages and leave out passwords, payment details, and personal data. [Safety and limitations](docs/reference.md#safety-and-limitations)
+Existing local records have no verified owner and stay offline. Use public pages and omit passwords, payment details and personal data. Review [safety and limitations](docs/reference.md#safety-and-limitations) before deploying.
 
 ## Tech stack
 
 | Technology | Role |
 | --- | --- |
-| <img src="docs/icons/nextdotjs.svg" width="24" height="24" alt="" align="absmiddle"> **Next.js 16** | App Router, API endpoints, and server-sent events (SSE) |
+| Express 5 and Clerk | Authenticated API and server-sent events (SSE) |
+| Prisma and Neon | PostgreSQL run snapshots, ownership and quotas |
+| Cloudinary | Authenticated screenshots with temporary signed downloads |
+| <img src="docs/icons/nextdotjs.svg" width="24" height="24" alt="" align="absmiddle"> **Next.js 16** | App Router and workspace UI |
 | <img src="docs/icons/react.svg" width="24" height="24" alt="" align="absmiddle"> **React 19** | Task composer, approvals, browser preview, and history |
 | <img src="docs/icons/typescript.svg" width="24" height="24" alt="" align="absmiddle"> **TypeScript** | Shared types for runs, actions, steps, and results |
-| <img src="docs/icons/nodedotjs.svg" width="24" height="24" alt="" align="absmiddle"> **Node.js** | Server runtime, in-process queue, CLI, and local file storage |
+| <img src="docs/icons/nodedotjs.svg" width="24" height="24" alt="" align="absmiddle"> **Node.js** | Single process, bounded in-memory queue and CLI |
 | <img src="docs/icons/playwright.svg" width="24" height="24" alt="" align="absmiddle"> **Playwright** | Chromium sessions, accessibility snapshots, actions, and screenshots |
 | <img src="docs/icons/googlegemini.svg" width="24" height="24" alt="" align="absmiddle"> **Google Gemini** | Action selection and structured extraction in Live mode |
 | <img src="docs/icons/zod.svg" width="24" height="24" alt="" align="absmiddle"> **Zod** | Validation of run requests, tool arguments, and extraction schemas |
@@ -39,31 +49,27 @@ Try a live task on [example.com](https://example.com) with the prompt “Return 
 
 ## Architecture
 
-![The web app sends tasks through the Next.js API and queue. The CLI calls the same agent loop directly. The loop uses a demo script or Gemini, controls Chromium through Playwright, and saves steps and screenshots locally.](docs/architecture.png)
+1. **Start a run.** Express verifies the Clerk session and checks admission limits in a PostgreSQL transaction. An in-process queue allows two concurrent Playwright tasks across all users.
+2. **Review steps.** The runner saves each revision in Neon and emits SSE snapshots to the owner. The UI sends a fresh Clerk bearer token when reconnecting. Sensitive actions pause for approval.
+3. **Replay results.** Express checks ownership before retrieving screenshots through short-lived signed Cloudinary URLs. Only the image bytes reach the browser. Run history, approvals, cancellation and results use the same ownership checks.
 
-[View full-size diagram](docs/architecture.png) · [Editable Excalidraw file](docs/architecture.excalidraw)
-
-To edit the diagram, download the `.excalidraw` file and open it in [Excalidraw](https://excalidraw.com/).
-
-1. **Start a run.** The API checks limits before adding a task to the queue. Up to two web runs execute at once. The CLI calls the runner directly and keeps its own history.
-2. **Choose and execute an action.** The runner reads the page, validates the next action, and asks for approval before live clicks, typing, or selections. The default limits are 25 steps, five minutes, and 30,000 tokens.
-3. **Review the outcome.** The server streams run snapshots to the UI. **Stop** keeps recorded steps and screenshots. Open **History** to replay a run or **Result** to copy or download its output.
-
-The web app runs in one long-lived Node.js process. The [PRD](PRD.md#10-system-architecture) describes the planned migration to a separate API, workers, Redis, PostgreSQL, and S3.
+Run a single instance per database. Startup marks unfinished runs failed and expires pending approvals before accepting requests. This Phase 3 design supersedes the distributed service proposal in the original PRD.
 
 ## Folder structure
 
 ```text
 browser-agent-web/
 ├── app/
-│   ├── api/runs/       Run creation, history, events, approvals, cancellation, screenshots
-│   ├── health/         Service readiness and model configuration
+│   ├── requests.ts     Clerk-authenticated requests and SSE reconnection
 │   ├── page.tsx        Task composer, sidebar, settings, and history
 │   ├── inspector.tsx   Browser and result tabs, steps, and approvals
 │   └── ui.tsx          Shared controls and status indicators
-├── lib/                Agent loop, browser, model, safety, validation, and storage
+├── server.ts           Express + Next.js startup and shutdown
+├── server/             API, Clerk, job state, database and private media
+├── prisma/             PostgreSQL schema and migrations
+├── lib/                Agent loop, browser, model, safety, validation and CLI storage
 ├── benchmark/          Task suite, scoring, and recorded results
-├── docs/               Excalidraw source, diagram preview, icons, and reference
+├── docs/               Reference, icons and historical local architecture diagram
 ├── public/             Static assets and locally hosted Fustat fonts
 ├── tests/              Unit, browser integration, and UI smoke tests
 ├── cli.ts              Terminal entry point
@@ -71,14 +77,15 @@ browser-agent-web/
 └── PRD.md              Product requirements and roadmap
 ```
 
-The app creates `.data/` for run records and screenshots by default. Tests and benchmarks write to `artifacts/`. Git ignores both directories.
+The CLI uses `.data/cli/` by default. Tests and benchmarks write to `artifacts/`. Git ignores both directories.
 
 ## Tests and benchmarks
 
 ```sh
 npm test                 # Unit tests
 npm run test:browser     # Chromium integration tests
-npm run test:ui          # UI smoke tests with the server running
+npm run test:service     # Requires an empty, migrated local TEST_DATABASE_URL
+npm run test:ui          # Same requirement, starts its own server
 npm run lint
 npm run build
 ```

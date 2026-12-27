@@ -2,17 +2,38 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 
-const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
+import { fixture } from "./service-fixture";
+
+const service = await fixture(true);
+const base = service.origin;
+const token = service.token("user_fixture_a");
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
 page.setDefaultTimeout(12000);
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const inspector = page.getByRole("region", { name: "Run inspector" });
 const errors: string[] = [];
-page.on("pageerror", error => errors.push(error.message));
+page.on("pageerror", error => { errors.push(error.message); console.error(error.message); });
 try {
+  await page.context().addCookies([{ name: "__session", value: token, url: base }]);
+  // Only the external Clerk browser runtime is simulated. The actual Clerk
+  // React provider and backend verifier use the fixture's signed session.
+  await page.route("https://fixture.clerk.accounts.dev/**", route => route.fulfill({
+    contentType: "application/javascript", headers: { "Access-Control-Allow-Origin": "*" },
+    body: `{
+      const user = {id:"user_fixture_a", organizationMemberships:[]};
+      const session = {id:"sess_test",status:"active",user,lastActiveToken:{jwt:{claims:{sub:user.id}}},getToken:async()=>${JSON.stringify(token)}};
+      const resources = {session, user, client:{sessions:[session]}, organization:null};
+      window.Clerk = {...resources, loaded:true, status:"ready", __internal_lastEmittedResources:resources,
+        addListener(fn){fn(resources);return ()=>{}}, on(event,fn){if(event==="status")fn("ready")},off(){}};
+    }`,
+  }));
+  const authHeaders: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/events")) authHeaders.push(request.headers().authorization);
+  });
   await mkdir("artifacts", { recursive: true });
-  const ready = page.waitForResponse(response => response.url().endsWith("/health"));
+  const ready = page.waitForResponse(response => response.url().endsWith("/health"), { timeout: 45000 });
   const response = await page.goto(base);
   assert.equal(response?.status(), 200);
   await ready;
@@ -174,7 +195,10 @@ try {
   assert.equal(await steps.count(), 2);
   assert.equal(await image.getAttribute("src"), capture);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(authHeaders.length >= 2 && authHeaders.every(value => value === "Bearer " + token));
   assert.deepEqual(errors, []);
   console.log("UI smoke passed: Fustat, examples, draft switching, focus return, task creation, Stop and replay, SSE updates, approval, results, JSON download, history replay, screenshot delivery, and mobile layout.");
   console.log("Screenshots saved to artifacts/workspace-{desktop,result,mobile}.png");
-} finally { await browser.close(); }
+} catch (error) { console.error(error); process.exitCode = 1; }
+finally { await browser.close(); await service.close(); }
+process.exit(process.exitCode ?? 0);

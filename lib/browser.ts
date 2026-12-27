@@ -2,14 +2,23 @@ import { setTimeout as delay } from "node:timers/promises";
 import { hasPrice, pageProblem, RunError } from "./reliability";
 import { chromium, errors, type Browser, type Page } from "playwright";
 import { waitSchema } from "./validation";
+import { egressProxy } from "./egress";
 import { assertSafeUrl } from "./safety";
 import { DEMO_URL, demoHtml } from "./demo";
 import type { Run } from "./types";
 
 export async function openBrowser(run: Run) {
   let browser: Browser;
-  try { browser = await chromium.launch({ headless: true }); }
-  catch { throw new Error("Chromium is not available. Run npx playwright install chromium, then try again."); }
+  const proxy = run.mode === "live" ? await egressProxy(run.config.allowedDomains) : undefined;
+  try {
+    browser = await chromium.launch({
+      headless: true, timeout: Math.min(run.config.timeoutMs, 30000),
+      proxy: proxy && { server: proxy.server },
+      args: ["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    });
+    if (proxy) browser.once("disconnected", proxy.close);
+  }
+  catch { proxy?.close(); throw new Error("Chromium is not available. Run npx playwright install chromium, then try again."); }
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 850 }, acceptDownloads: false, serviceWorkers: "block" });
     let writesAllowed = false;

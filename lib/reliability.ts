@@ -1,6 +1,6 @@
 import type { Action } from "./types";
 
-export type FailureCode = "domain" | "blocked" | "blank" | "navigation" | "timeout" | "model" |
+export type FailureCode = "storage" | "domain" | "blocked" | "blank" | "navigation" | "timeout" | "model" |
   "budget" | "approval" | "loop" | "step_limit" | "unverified" | "browser" | "agent";
 
 export class RunError extends Error {

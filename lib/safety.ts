@@ -5,7 +5,8 @@ import ipaddr from "ipaddr.js";
 export function isPublicAddress(address: string) {
   try {
     const parsed = ipaddr.process(address);
-    return parsed.range() === "unicast";
+    return parsed.range() === "unicast" && (parsed.kind() === "ipv4" ||
+      (parsed as ipaddr.IPv6).match(ipaddr.IPv6.parse("2000::"), 3));
   } catch { return false; }
 }
 
@@ -35,10 +36,14 @@ export function validateUrl(raw: string, domains: string[] = []) {
   return url;
 }
 export async function assertSafeUrl(raw: string, domains: string[] = []) {
+  return (await resolveTarget(raw, domains)).url;
+}
+export async function resolveTarget(raw: string, domains: string[]) {
   const url = validateUrl(raw, domains);
   const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true }).catch(() => {
     throw new RunError("navigation", "DNS lookup failed. Check the hostname or choose another allowed page.");
   });
   if (!publicDnsAnswers(addresses.map(a => a.address))) throw new RunError("domain", "DNS resolved to a private or reserved address.");
-  return url;
+  const address = addresses.find(a => a.family === 4)?.address ?? addresses[0].address;
+  return { url, address };
 }
