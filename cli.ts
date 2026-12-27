@@ -57,7 +57,7 @@ async function follow(run: Run) {
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await runNow(run.id, {
+    await runNow(run, {
       onStep: step => log(`[${step.index}/${run.config.maxSteps}] ${step.action.tool} — ${JSON.stringify(step.summary)}`),
       onPrompt: prompt,
     });
@@ -93,7 +93,7 @@ async function main() {
     },
   });
   if (run.mode === "live" && !process.env.GEMINI_API_KEY) throw new Error("Set GEMINI_API_KEY for live runs or use --demo.");
-  // The store recovers interrupted jobs at startup. Never open another process's active store.
+  // Keep each CLI invocation in a separate offline history.
   process.env.BROWSER_DATA_DIR = path.join(dataDir(), "cli", run.id);
   await initialize();
   await saveRun(run, "run.queued");

@@ -16,7 +16,7 @@ async function execute(test: Case) {
     config: { allowedDomains, maxSteps: 12, timeoutMs: 90000, tokenBudget: 30000 },
   });
   await saveRun(run, "run.queued");
-  await runNow(run.id, {
+  await runNow(run, {
     async onPage(page) {
       if (!pages) return;
       // Last registered context route wins. No fixture request can reach a website.

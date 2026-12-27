@@ -1,0 +1,25 @@
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// Keep a complete replay snapshot per revision. Only the latest revision is
+// stored, including its steps, approvals and event log in one atomic write.
+model Run {
+  id        String   @id @db.Uuid
+  userId    String
+  ipHash    String
+  createdAt DateTime @db.Timestamptz(3)
+  status    String
+  snapshot  Json
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([status])
+}

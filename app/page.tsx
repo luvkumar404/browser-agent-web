@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
+import { ClerkProvider, RedirectToSignIn, useAuth } from "@clerk/react";
+import { requestJson, subscribe } from "./requests";
 import { DEMO_TASK, terminal, type Run } from "@/lib/types";
 import { Icon, Modal, Status, duration } from "./ui";
 import Inspector from "./inspector";
@@ -14,15 +16,6 @@ const examples = [
   { icon: "books", label: "Collect book prices", task: "List the first five books, with their titles and prices, from this catalog as JSON.", url: "https://books.toscrape.com" },
   { icon: "compass", label: "Explore a website", task: "Read example.com and return its page title, purpose, and the destination of its main link.", url: "https://example.com" },
 ] as const;
-
-async function api<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, body === undefined ? { cache: "no-store" } : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  const value = await response.json();
-  if (!response.ok) throw new Error(value.error || "Request failed.");
-  return value;
-}
 
 function RunSettings({ live, settings, save, close }: {
   live: boolean; settings: Settings; save: (settings: Settings) => void; close: () => void;
@@ -72,6 +65,20 @@ function History({ items, open, refresh }: { items: Summary[]; open: (id: string
 }
 
 export default function Home() {
+  const key = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+  if (!key) return <p role="alert">Clerk is not configured.</p>;
+  return <ClerkProvider publishableKey={key}><Session /></ClerkProvider>;
+}
+
+function Session() {
+  const { isLoaded, isSignedIn, userId } = useAuth();
+  if (!isLoaded) return null;
+  return isSignedIn ? <Workspace key={userId} /> : <RedirectToSignIn />;
+}
+
+function Workspace() {
+  const { getToken } = useAuth();
+  const api = useCallback(<T,>(url: string, body?: unknown) => requestJson<T>(getToken, url, body), [getToken]);
   const [history, setHistory] = useState<Summary[]>([]);
   const [run, setRun] = useState<Run | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -95,11 +102,11 @@ export default function Home() {
     return api<Summary[]>("/api/runs").then(items => {
       if (request === revision.current) setHistory(items);
     }).catch(() => setError("Could not load history."));
-  }, []);
+  }, [api]);
   useEffect(() => {
     void refreshHistory();
     api<NonNullable<typeof health>>("/health").then(setHealth).catch(() => setError("The local service is unavailable."));
-  }, [refreshHistory]);
+  }, [api, refreshHistory]);
 
   // Keep background runs current when the user moves to a new task.
   const background = history.some(item => item.id !== runId && !terminal(item.status));
@@ -111,22 +118,15 @@ export default function Home() {
 
   useEffect(() => {
     if (!runId || !active) return;
-    const source = new EventSource(`/api/runs/${runId}/events`);
-    source.addEventListener("snapshot", event => {
-      const next: Run = JSON.parse((event as MessageEvent).data);
+    return subscribe(getToken, runId, next => {
       setRun(current => current?.id === next.id && !terminal(current.status) ? next : current);
-      setConnected(true);
       if (terminal(next.status)) {
-        source.close();
         if (next.failureReason) console.warn("run.failed", next.id, next.failureReason);
         void refreshHistory();
         if (next.result !== undefined) setTab("result");
       }
-    });
-    source.onopen = () => setConnected(true);
-    source.onerror = () => setConnected(false);
-    return () => source.close();
-  }, [active, runId, refreshHistory]);
+    }, setConnected);
+  }, [active, runId, refreshHistory, getToken]);
 
   function navigate(next: Run | null = null, historyPage = false) {
     setModal(null);

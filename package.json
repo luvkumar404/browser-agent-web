@@ -3,24 +3,35 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1",
-    "build": "next build",
-    "start": "next start --hostname 127.0.0.1",
+    "dev": "node --import tsx server.ts",
+    "build": "prisma generate && next build",
+    "start": "NODE_ENV=production node --import tsx server.ts",
     "lint": "eslint",
     "test": "tsx --test tests/*.test.ts",
     "test:browser": "tsx --test tests/browser.integration.ts",
     "test:ui": "tsx tests/ui.smoke.mts",
     "agent": "node --import tsx cli.ts",
-    "benchmark": "node --import tsx benchmark/run.ts"
+    "benchmark": "node --import tsx benchmark/run.ts",
+    "db:migrate": "prisma migrate deploy",
+    "test:service": "node --import tsx --test tests/service.integration.ts"
   },
   "dependencies": {
+    "@clerk/backend": "^3.41.0",
+    "@clerk/react": "^6.22.4",
     "@next/env": "16.4.6",
+    "@prisma/adapter-pg": "6.19",
+    "@prisma/client": "6.19",
+    "cloudinary": "^2.12.1",
+    "eventsource-parser": "^4.1.4",
+    "express": "^5.3.0",
     "ipaddr.js": "^2.5.0",
     "next": "16.4.6",
     "playwright": "^1.65.1",
+    "prisma": "6.19",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
@@ -30,7 +41,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "4.3.3",
-    "tsx": "^4.23.15",
-    "typescript": "^5"
+    "typescript": "^5",
+    "@types/express": "^5.0.6"
   }
 }

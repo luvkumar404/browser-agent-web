@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { navigate, observe, observedTarget, openBrowser, snapshot, waitForCondition } from "./browser";
 import { demoAction } from "./demo";
 import { decide, extractData, ModelError, ModelTimeoutError } from "./model";
 import { Evidence, evidencePolicy } from "./evidence";
 import { actionSignature, approvalReason, failureCode, pageProblem, RunError } from "./reliability";
-import { dataDir, getRun, saveRun } from "./store";
+import * as local from "./store";
 import { terminal, type Approval, type Run, type Step } from "./types";
 import { answerSchema, parseAction } from "./validation";
 
@@ -15,33 +13,42 @@ type Hooks = {
   onPrompt?: (approval: Approval) => void;
   onPage?: (page: import("playwright").Page) => Promise<void>;
 };
-type Control = Hooks & { abort: AbortController; close?: () => Promise<void> };
-const globals = globalThis as typeof globalThis & { browserQueue?: { waiting: string[]; active: Map<string, Control> } };
-const queue: NonNullable<typeof globals.browserQueue> = globals.browserQueue ??= { waiting: [] as string[], active: new Map<string, Control>() };
-export function enqueue(id: string) { queue.waiting.push(id); void pump(); }
-async function pump() {
-  while (queue.active.size < 2 && queue.waiting.length) {
-    const id = queue.waiting.shift()!;
-    void runNow(id).catch(error => console.error("run.persistence_error", { id, error: String(error) })).finally(pump);
-  }
+export type Storage = {
+  saveRun: (run: Run, type: string) => Promise<void>;
+  screenshot: (id: string, index: string, image: Buffer, signal: AbortSignal) => Promise<void>;
+};
+type Control = Hooks & { abort: AbortController; close?: () => Promise<void>; storage: Storage };
+const active = new Map<string, Control>();
+const waiting: Array<() => void> = [];
+
+// Reserve a slot synchronously and release it only after Chromium has closed.
+export function enqueue(run: Run, storage: Storage = local) {
+  return new Promise<void>((resolve, reject) => {
+    waiting.push(() => { void runNow(run, {}, storage).then(resolve, reject); });
+    pump();
+  });
 }
-// The CLI owns a single run and awaits completion directly. Web requests use the queue.
-export async function runNow(id: string, hooks: Hooks = {}) {
-  const control = { abort: new AbortController(), ...hooks };
-  queue.active.set(id, control);
-  try { await execute(id, control); }
-  finally { queue.active.delete(id); }
+function pump() {
+  while (active.size < 2 && waiting.length) waiting.shift()!();
+}
+export async function runNow(run: Run, hooks: Hooks = {}, storage: Storage = local) {
+  const control = { abort: new AbortController(), ...hooks, storage };
+  active.set(run.id, control);
+  try { await execute(run, control); }
+  finally { active.delete(run.id); pump(); }
 }
 
-export async function cancelRun(run: Run) {
+export async function cancelRun(run: Run, storage: Storage = local, interrupted = false) {
   if (terminal(run.status)) return;
-  run.status = "cancelled"; run.finishedAt = new Date().toISOString();
+  run.status = interrupted ? "failed" : "cancelled";
+  if (interrupted) run.failureReason = "The server stopped during this run. Start a new run to try again.";
+  run.finishedAt = new Date().toISOString();
   for (const approval of run.approvals) if (approval.decision === "pending") approval.decision = "expired";
-  const control = queue.active.get(run.id);
+  const control = active.get(run.id);
   control?.abort.abort();
-  await Promise.all([saveRun(run, "run.finished"), control?.close?.()]);
+  await Promise.all([storage.saveRun(run, "run.finished"), control?.close?.()]);
 }
-export async function decideApproval(run: Run, approvalId: string, decision: "approved" | "rejected", answer?: unknown) {
+export async function decideApproval(run: Run, approvalId: string, decision: "approved" | "rejected", answer?: unknown, storage: Storage = local) {
   const approval = run.approvals.find(a => a.id === approvalId);
   if (!approval || approval.decision !== "pending" || run.status !== "awaiting_approval") throw new Error("This approval is no longer pending.");
   if (Date.now() >= Date.parse(approval.expiresAt)) throw new Error("This approval has expired.");
@@ -53,9 +60,10 @@ export async function decideApproval(run: Run, approvalId: string, decision: "ap
     throw new Error("Only clarification questions accept text replies.");
   }
   approval.decision = decision;
-  await saveRun(run, "approval.decided");
+  await storage.saveRun(run, "approval.decided");
 }
 async function approve(run: Run, step: Step, control: Control, label: string) {
+  const { saveRun } = control.storage;
   const signal = control.abort.signal;
   const timeout = run.config.approvalTimeoutMs ?? 60000;
   const approval: Approval = {
@@ -82,9 +90,10 @@ async function approve(run: Run, step: Step, control: Control, label: string) {
   return entry.answer;
 }
 
-async function execute(id: string, control: Control) {
-  const run = await getRun(id);
-  if (!run || terminal(run.status)) return;
+async function execute(run: Run, control: Control) {
+  if (terminal(run.status)) return;
+  const { id } = run;
+  const { saveRun, screenshot } = control.storage;
   const signal = control.abort.signal;
   let timedOut = false;
   let diagnostic: string | undefined;
@@ -92,6 +101,7 @@ async function execute(id: string, control: Control) {
   let session: Awaited<ReturnType<typeof openBrowser>> | undefined;
   try {
     run.status = "running"; run.startedAt = new Date().toISOString(); await saveRun(run, "run.started");
+    signal.throwIfAborted();
     session = await openBrowser(run);
     control.close = () => session!.browser.close().catch(() => {});
     signal.throwIfAborted();
@@ -121,6 +131,7 @@ async function execute(id: string, control: Control) {
       if (observation.issue && observation.issue !== "initial") step.pageIssue = observation.issue;
       if (observation.retries) step.observationRetries = observation.retries;
       run.steps.push(step); await saveRun(run, "step.action");
+      signal.throwIfAborted();
       control.onStep?.(step);
       let accepted: ReturnType<Evidence["verify"]> | undefined;
       try {
@@ -138,11 +149,12 @@ async function execute(id: string, control: Control) {
         }
         if (interactive && !ids.has(Number(a.elementId))) throw new Error("Choose an element ID from the current observation.");
         if ((run.mode === "live" && interactive) || action.tool === "ask_user" || (run.mode === "demo" && action.tool === "click")) {
-          const dir = path.join(dataDir(), "screenshots", run.id);
-          await mkdir(dir, { recursive: true });
-          await writeFile(path.join(dir, `${index + 1}-before.jpg`), await page.screenshot({ type: "jpeg", quality: 65, timeout: 5000 }));
+          const before = await page.screenshot({ type: "jpeg", quality: 65, timeout: 5000 });
+          await screenshot(id, `${index + 1}-before`, before, signal);
+          signal.throwIfAborted();
           step.screenshotUrl = `/api/runs/${run.id}/screenshots/${index + 1}-before`;
           await saveRun(run, "step.screenshot");
+          signal.throwIfAborted();
           answer = await approve(run, step, control, observation.elements.find(el => el.id === a.elementId)?.name ?? "");
         }
         signal.throwIfAborted();
@@ -205,14 +217,12 @@ async function execute(id: string, control: Control) {
         session.allowWrites(false);
         signal.throwIfAborted();
         step.url = page.url(); step.title = await page.title();
-        const dir = path.join(dataDir(), "screenshots", run.id);
-        await mkdir(dir, { recursive: true });
         const share = run.mode === "live" && run.config.vision && action.tool === "screenshot";
         const image = await page.screenshot({
           type: "jpeg", quality: 65, timeout: 5000,
           mask: share ? [page.locator("input, textarea, select, [contenteditable], iframe")] : [],
         });
-        await writeFile(path.join(dir, `${index + 1}.jpg`), image);
+        await screenshot(id, String(index + 1), image, signal);
         if (share) requestedImage = image;
         signal.throwIfAborted();
         step.screenshotUrl = `/api/runs/${run.id}/screenshots/${index + 1}`;
@@ -220,7 +230,7 @@ async function execute(id: string, control: Control) {
       } catch (error) {
         session.allowWrites(false);
         step.result = { success: false, code: failureCode(error), error: error instanceof Error ? error.message.slice(0, 1000) : "Browser action failed." };
-        if (error instanceof ModelError || (error instanceof RunError && error.code === "budget") || signal.aborted || run.approvals.some(approval => approval.stepId === step.id && approval.decision !== "approved")) throw error;
+        if (error instanceof ModelError || (error instanceof RunError && ["budget", "storage"].includes(error.code)) || signal.aborted || run.approvals.some(approval => approval.stepId === step.id && approval.decision !== "approved")) throw error;
       }
       step.durationMs = Date.now() - start;
       await saveRun(run, "step.result");
@@ -250,7 +260,7 @@ async function execute(id: string, control: Control) {
     }
     throw new RunError("step_limit", `Step limit reached (${run.config.maxSteps}). Run stopped.`);
   } catch (error) {
-    if (run.status !== "cancelled") {
+    if (!terminal(run.status)) {
       run.status = timedOut || error instanceof ModelTimeoutError ? "timed_out" : "failed";
       run.failureCode = run.status === "timed_out" ? "timeout" : failureCode(error);
       run.failureReason = timedOut ? "Run exceeded its time budget." : error instanceof Error ? error.message : "Unexpected agent failure.";
@@ -267,6 +277,6 @@ async function execute(id: string, control: Control) {
     if (run.failureReason) {
       console.error("run.failed", { id, status: run.status, steps: run.steps.length, reason: diagnostic ?? run.failureReason });
     }
-    await saveRun(run, "run.finished");
+    if (run.events.at(-1)?.type !== "run.finished") await saveRun(run, "run.finished");
   }
 }

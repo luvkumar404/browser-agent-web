@@ -1,12 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { guardMutation, readJson } from "../lib/http";
+import { cloudMedia, signedDownload } from "../server/media";
+import { clerkAuth } from "../server/auth";
 
-test("origin checks use incoming Host when the framework normalizes the URL", () => {
-  assert.doesNotThrow(() => guardMutation(new Request("http://localhost:3000/api/runs", { headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000" } })));
-  assert.throws(() => guardMutation(new Request("http://localhost:3000/api/runs", { headers: { host: "127.0.0.1:3000", origin: "https://evil.example", "x-forwarded-host": "evil.example" } })), /Cross-origin/);
+test("invalid bearer tokens cannot authenticate", async () => {
+  await assert.rejects(clerkAuth("https://example.com", { jwtKey: "invalid" })("not-a-session"));
 });
-test("JSON parsing rejects large bodies even without a Content-Length header", async () => {
-  const request = new Request("http://localhost/api/runs", { method: "POST", body: JSON.stringify({ task: "a".repeat(17000) }) });
-  await assert.rejects(readJson(request), /too large/);
+
+test("Cloudinary download URL is signed, authenticated and expires in one minute", () => {
+  cloudMedia("example", "test-key", "test-secret");
+  const before = Math.floor(Date.now() / 1000);
+  const url = new URL(signedDownload("run", "2-before"));
+  assert.equal(url.protocol, "https:");
+  assert.equal(url.searchParams.get("public_id"), "browser-agent/run/2-before");
+  assert.equal(url.searchParams.get("type"), "authenticated");
+  assert.ok(url.searchParams.get("signature"));
+  assert.ok(Number(url.searchParams.get("expires_at")) >= before + 60);
+  assert.ok(Number(url.searchParams.get("expires_at")) <= Math.floor(Date.now() / 1000) + 60);
+  assert.doesNotMatch(url.href, /test-secret/);
 });

@@ -19,17 +19,16 @@ Use `npm run --silent agent` for machine-readable JSON on stdout. Progress and q
 
 ## Live AI runs
 
-Copy [`.env.example`](../.env.example) to `.env.local`, set `GEMINI_API_KEY`, and restart Next.js. Choose **Live**, enter a task and optional start URL, then run it. A simple starting task is “Read example.com and return its title and purpose” with `https://example.com` as the start URL.
+Complete [web setup](../README.md#web-setup), set `GEMINI_API_KEY`, and restart the service. Choose **Live**, enter a task and optional start URL, then run it. A simple starting task is “Read example.com and return its title and purpose” with `https://example.com` as the start URL.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Unset | Required for live model calls; server-side only |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model supporting function calling (default disables thinking to fit the turn budget) |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Google Gemini API compatibility endpoint |
-| `BROWSER_DATA_DIR` | `.data` | Local records and screenshots |
+| `BROWSER_DATA_DIR` | `.data` | Offline CLI records and screenshots |
 | `BROWSER_DENIED_DOMAINS` | Empty | Comma-separated global domain denylist, including subdomains |
-| `BROWSER_PROXY_SECRET` | Empty | Enable trusted proxy identities on run creation. Use a random shared secret of at least 32 characters |
-| `BROWSER_USER_DAILY_LIMIT` | 50 locally, 20 behind proxy | Accepted runs per user in a rolling 24 hours |
+| `BROWSER_USER_DAILY_LIMIT` | 20 | Accepted runs per user in a rolling 24 hours |
 | `BROWSER_IP_MINUTE_LIMIT` | 10 | Accepted runs from one client address in a rolling minute |
 
 Requests go to Google using its [Gemini API compatibility endpoint](https://ai.google.dev/gemini-api/docs/openai#function-calling), authenticated with your Gemini key. Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Each decision requests one browser action. A schema extraction uses an additional model call within the same run budget. Live runs and the reliability benchmark require a key and may incur charges. Demo and the unit, browser and UI tests need no key.
@@ -44,8 +43,8 @@ Requests go to Google using its [Gemini API compatibility endpoint](https://ai.g
 - Short action summaries, action arguments, output, elapsed time, token usage, and screenshot inspection. Hidden model reasoning is not requested or exposed.
 - Every live click, text entry and selection requires approval. The prompt flags likely submissions, purchases and destructive controls. A heuristic blocks password and payment fields. Set the approval and reply timeout in Run settings from 5 to 300 seconds. The default is 60 seconds, capped by the remaining run time. Rejection or expiry stops the run.
 - Screenshots before approval and after completed actions, plus text, table and JSON results with copy and download controls.
-- Local history and replay, atomic per-run file writes, and explicit failure of interrupted runs after a process restart.
-- Two concurrent local runs, a maximum of ten outstanding runs, and a workspace-wide limit of 50 runs per rolling 24 hours.
+- Owner-scoped PostgreSQL history and replay. Each atomic run snapshot contains steps, approvals and event metadata. Startup fails interrupted runs and expires pending approvals.
+- Two concurrent browser runs, a maximum of ten outstanding runs, and a workspace-wide limit of 50 runs per rolling 24 hours.
 - Defaults of 25 steps, five minutes, and 30,000 tokens. The model request uses a conservative byte estimate to reserve the next turn’s input and output. The runner tracks reported usage. Dollar costs are not calculated.
 
 ## Phase 2 reliability
@@ -64,7 +63,7 @@ These checks use English keywords, common currency formats and text matching. Th
 - `extract` accepts a JSON Schema in `args.schema`. The agent sends the current observation to a dedicated extraction function and validates the response locally. A mismatch becomes a step error for the next decision. Validation checks structure and types. Factual accuracy still depends on the source and model. The original `fields` form remains available for unstructured page observations.
 - Supported schema types include object, array, string, integer, number, boolean and null. Objects take `properties`, optional `required` and boolean `additionalProperties`. Arrays require `items`. String enums, length limits, array size limits and numeric bounds are supported. Schemas allow six nested levels and 6,000 characters. References, regular expressions and composition keywords are excluded.
 - `wait_for` supports visible text, a visible element by observed ID or accessible role and optional name, and navigation to an exact URL or the next URL change. Waits default to 5 seconds and accept `timeoutMs` from 100 to 10,000.
-- `ask_user` with `kind: "clarification"` pauses for a text reply. Replies are stored locally and sent to the model as data. Each later interaction still requires approval. The default kind is `approval`.
+- `ask_user` with `kind: "clarification"` pauses for a text reply. Replies are stored with the run and sent to the model as data. Each later interaction still requires approval. The default kind is `approval`.
 - Visual analysis is off by default. Enable it for one live run in Run settings or with `--vision`. Only a requested `screenshot` action attaches a viewport image to the next decision. Inputs, text areas, selects, editable regions and iframes are masked on shared captures. Other visible content can still reach Gemini. Use public pages only. The request reserves an estimated 4,096 tokens for the image.
 
 Example action arguments
@@ -89,35 +88,27 @@ Example action arguments
 | POST | `/api/runs/:id/cancel` | Cancel and close the browser |
 | POST | `/api/runs/:id/approvals/:approvalId` | `{ decision: "approved" or "rejected", answer?: string }` (answer required only for approved clarifications) |
 | GET | `/api/runs/:id/screenshots/:index` | Recorded screenshot |
-| GET | `/health` | Local store readiness and model configuration status |
+| GET | `/health` | Database readiness and model configuration status |
 
 `config` accepts `vision` (optional boolean), `maxSteps` (1–50), `allowedDomains` (up to 20 exact hostnames), `tokenBudget` (2,000–100,000), `approvalTimeoutMs` (5,000–300,000), and `timeoutMs` (10,000–300,000). Each SSE `snapshot` event contains the current complete run, allowing reconnection without missing steps. The run also contains a revisioned event log. See the [PRD](../PRD.md) for the planned event model.
 
-All runs share one local workspace. It has no user accounts or per-user ownership checks. The queue is not a durable job broker. Use one long-lived Node.js process and one data directory; serverless hosting and multiple replicas are unsupported.
+Run one Express process per Neon database. The in-memory queue and approval state belong to this process. Start the app using the npm scripts so that Express starts before the UI accepts requests. Existing local records remain outside the web service.
+
+All run routes require a Clerk session issued for `APP_ORIGIN`. Send `Authorization: Bearer <session-token>`, including on SSE requests. Each stream ends on session token expiry or terminal status. The client reconnects with a current token. Screenshot GET requests also accept the same-origin Clerk session cookie for image elements and new tabs. Missing or invalid authentication returns 401. Unknown and other users' runs both return 404. The service signs a 60-second Cloudinary authenticated download only after checking ownership. It proxies JPEG bytes with private, no-store caching. Tokens and signed download URLs are never written to run data.
 
 ### Run creation limits
 
 `POST /api/runs` checks user, IP, workspace and queue limits together. Only accepted runs consume quota, including those later cancelled or failed. A full queue or exhausted limit returns HTTP 429 with `Retry-After` in seconds. The workspace cap of 50 runs per day and 10 outstanding runs still applies. Limit overrides must be positive integers. The CLI and benchmark use separate stores.
 
-By default the loopback server uses one local user and IP. It ignores caller-supplied identity and forwarding headers. For distinct users, set `BROWSER_PROXY_SECRET` on the server and a trusted authenticating reverse proxy. Restrict direct server access and have the proxy **overwrite** these three headers on every run creation request.
-
-| Header | Value supplied by the proxy |
-| --- | --- |
-| `X-Browser-Proxy-Secret` | Shared secret, never sent to the browser |
-| `X-Authenticated-User` | Stable, opaque user ID of up to 160 characters |
-| `X-Real-IP` | One verified IPv4 or IPv6 client address |
-
-With proxy mode enabled, missing or invalid identities are rejected. IPv4-mapped IPv6 addresses share the IPv4 bucket. Hashed quota keys persist with the run on disk and stay out of API responses and SSE. Existing records without keys count toward workspace limits. The proxy configuration covers run creation only. History, approvals and screenshots still share one workspace.
+The IP bucket uses the socket peer and ignores forwarded identity headers. A reverse proxy will share this bucket across its clients. Use a trusted ingress with its own client-based limits in that setup. PostgreSQL stores the Clerk user ID and a hash of the canonical peer IP outside the run snapshot.
 
 ## Safety and limitations
 
-The dev and production scripts bind to loopback. Keep the workspace local.
+The service binds to loopback. For hosted access, terminate HTTPS at a trusted reverse proxy, set the exact public `APP_ORIGIN`, and disable proxy buffering for SSE. Use one replica. Do not run development and production against the same database.
 
-URL checks block non-web protocols, credentials in URLs, nonstandard ports, local hostnames, and private/reserved IPv4 and IPv6 addresses. DNS is checked for browser requests and redirect targets; optional exact hostname allowlists and a denylist apply. WebSockets, service workers, downloads, extra pages, and non-approved non-GET requests are blocked. Page content is framed as untrusted data in the model prompt.
+Live Playwright requests check protocols, ports, hostnames, DNS and redirect targets. A loopback proxy per live browser connects only to validated public IPs, including new connections on redirect. Domain allowlists and the operator denylist apply. WebSockets, service workers, downloads, extra pages and non-approved writes are blocked by the browser layer. Use network-level egress restrictions and OS resource isolation as additional defenses before public deployment.
 
-DNS validation and the browser's actual connection are separate operations, so DNS rebinding is not fully prevented. A browser context isolates session state but has no container memory cap or enforced network egress policy. Page scripts can execute, and approvals do not guarantee that arbitrary sites are harmless. Add container/network isolation, a DNS-pinning egress proxy, authentication and run ownership before exposing the service. Test only on sites you are permitted to automate.
-
-Do not supply credentials, personal information, or payment details. Tasks, action arguments, page observations, and screenshots are stored locally without encryption. Credential filtering is incomplete. Local data is excluded from Git. CAPTCHA bypass and authenticated personal accounts are out of scope.
+Do not supply credentials, personal information or payment details. Page scripts can execute and approvals cannot guarantee that arbitrary sites are harmless. Task text, replies and observations persist in Neon. Screenshots persist in Cloudinary. There is no automatic retention cleanup. Use only sites you are permitted to automate.
 
 ## Verification
 
@@ -128,13 +119,16 @@ npm run lint
 npm run build
 ```
 
-Run the UI smoke test with the server already running.
+For service and UI tests use a **dedicated empty local PostgreSQL database**. The suites create and remove fixture runs. Do not use a shared database. Stop the development server first, then run the suites sequentially.
 
 ```sh
-npm run test:ui          # desktop/mobile UI, SSE, approval, table, download, history, screenshots
+export TEST_DATABASE_URL=postgresql://localhost/browser_agent_test
+DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npm run db:migrate
+npm run test:service
+npm run test:ui
 ```
 
-`TEST_BASE_URL` can override the UI test's default `http://127.0.0.1:3000`. Browser integration tests use isolated data directories under ignored `artifacts/`. UI smoke tests create two demo runs in the running server's history and save screenshots under `artifacts/`.
+The database must already exist. Tests use real Prisma, Express, Clerk signature verification and Chromium. A temporary signing key produces test sessions, the UI test supplies a fixture Clerk browser runtime, and an in-memory image store replaces Cloudinary. The suites bind to loopback ports 34917 and 34918. UI screenshots are saved under `artifacts/`.
 
 ## Reliability benchmark
 
@@ -156,6 +150,4 @@ Both runs used `gemini-3.5-flash-lite`. Three initial failures involved malforme
 
 ## Next milestones
 
-1. Move execution to a separate worker and replace local storage and quota accounting with shared service infrastructure.
-2. Add authentication, ownership checks, isolated browser containers, DNS-pinned network egress and graceful worker shutdown.
-3. Add container builds, CI and AWS deployment, and track benchmark results per release.
+Add deployment automation, production monitoring, OS-level browser isolation and release benchmarks.
