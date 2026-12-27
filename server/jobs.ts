@@ -1,3 +1,4 @@
+import type { Template } from "@prisma/client";
 import type { Response } from "express";
 import { cancelRun, enqueue, type Storage } from "../lib/runner";
 import { RunError } from "../lib/reliability";
@@ -37,8 +38,8 @@ export class Jobs {
   private jobs = new Map<string, Job>();
   constructor(readonly db: Database, readonly media: Screenshots) {}
 
-  async start(userId: string, ip: string, run: Run) {
-    await this.db.admit(userId, ip, run);
+  async start(userId: string, ip: string, run: Run, schedule?: Template) {
+    if (!await this.db.admit(userId, ip, run, schedule)) return;
     const job = new Job(userId, run, this.db, this.media);
     this.jobs.set(run.id, job);
     job.done = enqueue(run, job.storage).catch(() => {

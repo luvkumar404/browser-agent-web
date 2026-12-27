@@ -31,6 +31,16 @@ Open [127.0.0.1:3000](http://127.0.0.1:3000) or your configured origin and sign 
 
 Existing local records have no verified owner and stay offline. Use public pages and omit passwords, payment details and personal data. Review [safety and limitations](docs/reference.md#safety-and-limitations) before deploying.
 
+## Workspace tools
+
+- **Account** opens your Clerk profile or signs you out.
+- **Save template** keeps a task and its settings. Open **Templates** to reuse it, schedule it once or every 24 hours or 7 days, change the schedule, or stop future runs.
+- **History** searches task text, websites and template names. Filter by status or mode, delete individual runs, or clear all completed history. Active runs continue.
+- **Share replay** on a completed run lets you preview a read-only replay and create a seven-day link. Anyone with the link can view the task, step summaries and result. Screenshots and raw browser actions stay private. Revoke access from the same dialog.
+- **Usage** shows per-model input and output tokens and estimated USD costs for seven days, 30 days or all time. Deleting history preserves these totals.
+
+For existing installations, run `npm run db:migrate` before starting the updated server. See [workspace behavior](docs/reference.md#workspace-tools) for schedules, fallback models, pricing and deletion.
+
 ## Tech stack
 
 | Technology | Role |

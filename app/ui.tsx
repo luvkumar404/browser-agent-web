@@ -2,6 +2,10 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Run, RunStatus } from "@/lib/types";
 
 const paths = {
+  trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+  templates: "M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5Z",
+  usage: "M4 20V10m8 10V4m8 16v-7",
+  user: "M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z",
   sidebar: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 4v16",
   menu: "M3 6h18M3 12h18M3 18h18",
   plus: "M5 12h14M12 5v14",

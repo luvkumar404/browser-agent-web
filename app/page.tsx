@@ -1,14 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import Image from "next/image";
 import { ClerkProvider, RedirectToSignIn, useAuth } from "@clerk/react";
 import { requestJson, subscribe } from "./requests";
 import { DEMO_TASK, terminal, type Run } from "@/lib/types";
-import { Icon, Modal, Status, duration } from "./ui";
+import { Icon, Modal, Status } from "./ui";
 import Inspector from "./inspector";
 
-type Summary = Run & { stepCount: number };
+import type { TaskInput } from "@/lib/workspace";
+import { Account, Dashboard, EditDialog, Templates } from "./library";
+import { History, type Summary } from "./history";
+import { PublicReplay, ShareDialog } from "./replay";
+
+type View = "task" | "history" | "templates" | "usage";
 const defaults = { maxSteps: 25, approvalSeconds: 60, domains: "", vision: false };
 type Settings = typeof defaults;
 const examples = [
@@ -47,24 +52,15 @@ function RunSettings({ live, settings, save, close }: {
   </Modal>;
 }
 
-function History({ items, open, refresh }: { items: Summary[]; open: (id: string) => void; refresh: () => void }) {
-  return <section className="history-page">
-    <header><h1>History</h1><button className="secondary" onClick={refresh}><Icon name="refresh" size={16} />Refresh</button></header>
-    {items.length === 0 ? <p>No runs yet.</p> : <div className="table-scroll">
-      <table><thead><tr>{["Task", "Status", "Steps", "Duration", "Tokens", "Created"].map(key => <th key={key}>{key}</th>)}</tr></thead>
-        <tbody>{items.map(item => <tr key={item.id}>
-          <td><button onClick={() => open(item.id)}>{item.mode === "demo" && <small>Demo · Sample data</small>}{item.task}</button></td>
-          <td><Status run={item} /></td>
-          <td>{item.stepCount}</td><td>{duration(item)}</td>
-          <td>{(item.tokensIn + item.tokensOut).toLocaleString()}</td>
-          <td>{new Date(item.createdAt).toLocaleString()}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>}
-  </section>;
+function watchLocation(changed: () => void) {
+  window.addEventListener("hashchange", changed);
+  return () => window.removeEventListener("hashchange", changed);
 }
 
 export default function Home() {
+  const hash = useSyncExternalStore(watchLocation, () => window.location.hash, () => null);
+  if (hash === null) return null;
+  if (hash.startsWith("#replay=")) return <PublicReplay key={hash} token={hash.slice(8)} />;
   const key = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
   if (!key) return <p role="alert">Clerk is not configured.</p>;
   return <ClerkProvider publishableKey={key}><Session /></ClerkProvider>;
@@ -81,11 +77,11 @@ function Workspace() {
   const api = useCallback(<T,>(url: string, body?: unknown) => requestJson<T>(getToken, url, body), [getToken]);
   const [history, setHistory] = useState<Summary[]>([]);
   const [run, setRun] = useState<Run | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
+  const [view, setView] = useState<View>("task");
   const [draft, setDraft] = useState({ task: "", url: "" });
   const [mode, setMode] = useState<Run["mode"]>("live");
   const [settings, setSettings] = useState(defaults);
-  const [modal, setModal] = useState<"settings" | "help" | "menu" | null>(null);
+  const [modal, setModal] = useState<"settings" | "help" | "menu" | "share" | "save" | "account" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -111,8 +107,7 @@ function Workspace() {
   // Keep background runs current when the user moves to a new task.
   const background = history.some(item => item.id !== runId && !terminal(item.status));
   useEffect(() => {
-    if (!background) return;
-    const timer = setInterval(refreshHistory, 4000);
+    const timer = setInterval(refreshHistory, background ? 4000 : 20000);
     return () => clearInterval(timer);
   }, [background, refreshHistory]);
 
@@ -128,10 +123,10 @@ function Workspace() {
     }, setConnected);
   }, [active, runId, refreshHistory, getToken]);
 
-  function navigate(next: Run | null = null, historyPage = false) {
+  function navigate(next: Run | null = null, page: View = "task") {
     setModal(null);
     setRun(next);
-    setShowHistory(historyPage);
+    setView(page);
     setTab(next?.result !== undefined ? "result" : "browser");
     setConnected(true);
     setError("");
@@ -143,11 +138,11 @@ function Workspace() {
     setSettings(defaults);
     navigate();
   }
-  function edit(item: Run) {
+  function edit(item: TaskInput) {
     setMode(item.mode);
     setDraft({ task: item.mode === "live" ? item.task : "", url: item.startUrl || "" });
     setSettings({
-      maxSteps: item.config.maxSteps, domains: item.config.allowedDomains.join(", "),
+      maxSteps: item.config.maxSteps ?? 25, domains: (item.config.allowedDomains ?? []).join(", "),
       approvalSeconds: (item.config.approvalTimeoutMs ?? 60000) / 1000, vision: false,
     });
     navigate();
@@ -160,20 +155,23 @@ function Workspace() {
     catch (e) { setError(e instanceof Error ? e.message : "Request failed."); }
     finally { setPending(false); }
   }
+  function taskInput(): TaskInput {
+    const url = draft.url.trim();
+    const startUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : "https://" + url;
+    return {
+      task, mode, ...(live && url ? { startUrl } : {}),
+      config: {
+        maxSteps: settings.maxSteps, approvalTimeoutMs: settings.approvalSeconds * 1000,
+        vision: live && settings.vision,
+        allowedDomains: settings.domains.split(",").map(s => s.trim().toLowerCase()).filter(Boolean),
+      },
+    };
+  }
   function create(event: FormEvent) {
     event.preventDefault();
     if (task.trim().length < 10) return;
     void request(async () => {
-      const url = draft.url.trim();
-      const startUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : "https://" + url;
-      const next = await api<Run>("/api/runs", {
-        task, mode, ...(live && url ? { startUrl } : {}),
-        config: {
-          maxSteps: settings.maxSteps, approvalTimeoutMs: settings.approvalSeconds * 1000,
-          vision: live && settings.vision,
-          allowedDomains: settings.domains.split(",").map(s => s.trim().toLowerCase()).filter(Boolean),
-        },
-      });
+      const next = await api<Run>("/api/runs", taskInput());
       navigate(next);
       setSettings({ ...settings, vision: false });
       void refreshHistory();
@@ -202,8 +200,12 @@ function Workspace() {
     <header>{brand}<button className="icon-btn" aria-label={modal === "menu" ? "Close menu" : "Collapse sidebar"}
       onClick={() => modal === "menu" ? close() : setCollapsed(true)}><Icon name={modal === "menu" ? "close" : "sidebar"} size={19} /></button></header>
     <button className="new-task" onClick={newTask} disabled={pending}><Icon name="plus" size={20} />New task</button>
+    <div className="tools">
+      <button aria-current={view === "templates" ? "page" : undefined} onClick={() => navigate(null, "templates")}><Icon name="templates" />Templates</button>
+      <button aria-current={view === "usage" ? "page" : undefined} onClick={() => navigate(null, "usage")}><Icon name="usage" />Usage</button>
+    </div>
     <div className="history-label">
-      <button className={showHistory ? "chosen" : ""} onClick={() => { navigate(null, true); void refreshHistory(); }} disabled={pending}>
+      <button className={view === "history" ? "chosen" : ""} onClick={() => { navigate(null, "history"); void refreshHistory(); }} disabled={pending}>
         <Icon name="history" size={17} />History<Icon name="chevron" size={13} />
       </button>
       <button className="icon-btn" aria-label="Refresh history" onClick={refreshHistory}><Icon name="refresh" size={15} /></button>
@@ -218,6 +220,7 @@ function Workspace() {
         </span>
       </button>)}
     </nav>
+    <button className="account" onClick={() => setModal("account")}><Icon name="user" />Account</button>
     <footer>
       <a href="/health" target="_blank" rel="noreferrer" title={health?.modelConfigured ? health.model : "Service status"}>
         <span className={health ? "service online" : "service"} />{health ? "Service online" : "Service status"}<Icon name="external" size={14} />
@@ -234,12 +237,14 @@ function Workspace() {
       {brand}
       <button className="icon-btn" aria-label="New task" onClick={newTask} disabled={pending}><Icon name="plus" size={22} /></button>
     </header>
-    <main className={run || showHistory ? "workspace" : "home"}>
+    <main className={run || view !== "task" ? "workspace" : "home"}>
       {error && <div role="alert" className="alert error"><span>{error}</span>
         <button className="icon-btn" aria-label="Dismiss error" onClick={() => setError("")}><Icon name="close" /></button></div>}
-      {showHistory ? <History items={items} open={openRun} refresh={refreshHistory} />
+      {view === "history" ? <History items={items} open={openRun} refresh={refreshHistory} api={api} />
+        : view === "usage" ? <Dashboard api={api} />
+        : view === "templates" ? <Templates api={api} load={edit} open={openRun} newTask={newTask} />
         : run ? <Inspector key={run.id} run={run} pending={pending} connected={connected} tab={tab} setTab={setTab}
-          mutate={mutate} edit={() => edit(run)} />
+          mutate={mutate} edit={() => edit(run)} share={() => setModal("share")} />
         : <section className="compose">
           <h1>What should the browser do?</h1>
           <form className="composer" onSubmit={create}>
@@ -263,6 +268,10 @@ function Workspace() {
               <button type="button" className="settings" onClick={() => setModal("settings")} title={`Settings · ${settings.maxSteps} steps max`}>
                 <Icon name="settings" size={17} />Settings{settings.maxSteps !== 25 && <span>{settings.maxSteps}</span>}
               </button>
+              <button type="button" className="settings save-task" aria-label="Save template" title="Save template"
+                disabled={pending || task.trim().length < 10} onClick={() => setModal("save")}>
+                <Icon name="templates" size={17} /><span>Save template</span>
+              </button>
               <button type="submit" className="primary ts-button" disabled={pending || task.trim().length < 10}>
                 <Icon name={pending ? "loading" : "play"} size={15} />{pending ? "Starting…" : "Run"}
               </button>
@@ -279,6 +288,16 @@ function Workspace() {
           </div>
         </section>}
     </main>
+    {modal === "save" && <EditDialog title="Save template" submit="Save template" close={close} save={async data => {
+      await api("/api/templates", { name: data.get("name"), input: taskInput() });
+      navigate(null, "templates");
+    }}>
+      <label>Template name<input name="name" placeholder="Weekly research" required maxLength={80} /></label>
+      <p>{task}</p>
+      <small>Saves the task, website and settings. Visual analysis stays off until enabled for a single run.</small>
+    </EditDialog>}
+    {modal === "share" && run && <ShareDialog run={run} api={api} close={close} />}
+    {modal === "account" && <Account close={close} />}
     {modal === "menu" && <Modal title="Navigation" drawer close={close}>{sidebar}</Modal>}
     {modal === "settings" && <RunSettings live={live} settings={settings} save={setSettings} close={close} />}
     {modal === "help" && <Modal title="Getting started" close={close}>
@@ -286,7 +305,9 @@ function Workspace() {
         <p><strong>Demo</strong> runs a scripted task on a sample catalog. Approve the final action to save the reading list.</p>
         <p><strong>Live</strong> uses {health?.modelConfigured ? health.model : "Gemini"}. Set GEMINI_API_KEY in .env.local and restart the server to connect a model.</p>
         <p><strong>Settings</strong> limits steps, domains and approval time. Clicks, typing and selections need your approval. Leave out credentials and payment details.</p>
-        <p><strong>History</strong> lets you replay steps, inspect screenshots and download results as JSON.</p>
+        <p><strong>Templates</strong> saves a task for reuse or scheduling. Scheduled runs still need your approval for interactions.</p>
+        <p><strong>History</strong> lets you search, replay or delete runs. Share replay creates a read-only link that expires after seven days.</p>
+        <p><strong>Usage</strong> tracks tokens and estimated model costs, including deleted runs.</p>
       </div>
     </Modal>}
   </div>;

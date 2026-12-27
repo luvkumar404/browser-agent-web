@@ -11,6 +11,7 @@ type Props = {
   setTab: (tab: Props["tab"]) => void;
   mutate: (suffix: string, body: unknown) => void;
   edit: () => void;
+  share: () => void;
 };
 
 function Prompt({ run, approval, pending, mutate }: Pick<Props, "run" | "pending" | "mutate"> & { approval: Approval }) {
@@ -91,7 +92,7 @@ function Elapsed({ run }: { run: Run }) {
   return <span>{duration(run)}</span>;
 }
 
-export default function Inspector({ run, pending, connected, tab, setTab, mutate, edit }: Props) {
+export default function Inspector({ run, pending, connected, tab, setTab, mutate, edit, share }: Props) {
   const [selected, setSelected] = useState<number | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const active = !terminal(run.status);
@@ -112,6 +113,8 @@ export default function Inspector({ run, pending, connected, tab, setTab, mutate
         <div className="meta" role="status">
           <Status run={run} />
           {run.mode === "demo" && <span>Demo · Sample data</span>}
+          {run.templateName && <span>Scheduled · {run.templateName}</span>}
+          {run.fallbackModel && <span>Fallback · {run.fallbackModel}</span>}
           <Elapsed run={run} />
           <span>{(run.tokensIn + run.tokensOut).toLocaleString()} tokens</span>
         </div>
@@ -120,7 +123,10 @@ export default function Inspector({ run, pending, connected, tab, setTab, mutate
       {active ? <button className="secondary stop" disabled={pending} onClick={() => {
         setSelected(null); setTab("browser"); mutate("cancel", {});
       }}><Icon name="stop" size={15} />Stop</button> :
-        <button className="secondary" onClick={edit}>Reuse task</button>}
+        <div className="actions run-actions">
+          <button className="secondary" onClick={share}>Share replay</button>
+          <button className="secondary" onClick={edit}>Reuse task</button>
+        </div>}
     </header>
     {active && !connected && <div className="alert" role="status">Connection interrupted. Reconnecting…</div>}
     {run.failureReason && <div className="alert error" role="alert">
@@ -189,7 +195,7 @@ export default function Inspector({ run, pending, connected, tab, setTab, mutate
     </div>
   </section>;
 }
-function Result({ value }: { value: unknown }) {
+export function Result({ value }: { value: unknown }) {
   if (typeof value === "string") return <p className="result-prose">{value}</p>;
   const object = value && typeof value === "object" ? value as Record<string, unknown> : null;
   const rows = (Array.isArray(value) ? value : object ? Object.values(object).find(Array.isArray) : null) as unknown[] | null;

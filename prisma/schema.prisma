@@ -12,14 +12,34 @@ datasource db {
 // Keep a complete replay snapshot per revision. Only the latest revision is
 // stored, including its steps, approvals and event log in one atomic write.
 model Run {
-  id        String   @id @db.Uuid
-  userId    String
-  ipHash    String
-  createdAt DateTime @db.Timestamptz(3)
-  status    String
-  snapshot  Json
+  id            String    @id @db.Uuid
+  userId        String
+  ipHash        String
+  createdAt     DateTime  @db.Timestamptz(3)
+  status        String
+  snapshot      Json
+  deletedAt     DateTime? @db.Timestamptz(3)
+  purgePending  Boolean   @default(false)
+  replayHash    String?   @unique
+  replayExpires DateTime? @db.Timestamptz(3)
 
   @@index([userId, createdAt])
   @@index([createdAt])
   @@index([status])
+}
+
+model Template {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String
+  name      String
+  input     Json
+  ipHash    String
+  nextAt    DateTime? @db.Timestamptz(3)
+  repeat    String    @default("once")
+  lastRunId String?   @db.Uuid
+  lastError String?
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([userId, updatedAt])
+  @@index([nextAt])
 }

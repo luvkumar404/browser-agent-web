@@ -12,6 +12,9 @@ export type Step = {
 export type Approval = { id: string; stepId: string; prompt: string; kind?: "approval" | "clarification"; answer?: string; decision: "pending" | "approved" | "rejected" | "expired"; expiresAt: string };
 export type RunEvent = { id: number; type: string; at: string };
 export type Run = {
+  usage?: { model: string; input: number; output: number; cost: number | null }[];
+  fallbackModel?: string;
+  templateName?: string;
   id: string; task: string; startUrl?: string; mode: "demo" | "live"; status: RunStatus;
   config: { approvalTimeoutMs?: number; vision?: boolean; maxSteps: number; allowedDomains: string[]; tokenBudget: number; timeoutMs: number };
   steps: Step[]; approvals: Approval[]; events: RunEvent[]; result?: unknown; failureReason?: string; failureCode?: FailureCode; sources?: Source[];

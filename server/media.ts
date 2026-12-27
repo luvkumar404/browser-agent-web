@@ -3,6 +3,7 @@ import type { Storage } from "../lib/runner";
 import { RunError } from "../lib/reliability";
 
 export type Screenshots = {
+  remove: (id: string) => Promise<void>;
   upload: Storage["screenshot"];
   read: (id: string, index: string) => Promise<Buffer | null>;
 };
@@ -17,6 +18,12 @@ export function signedDownload(id: string, index: string) {
 export function cloudMedia(cloud_name: string, api_key: string, api_secret: string): Screenshots {
   cloudinary.config({ cloud_name, api_key, api_secret, secure: true });
   return {
+    async remove(id) {
+      const result = await cloudinary.api.delete_resources_by_prefix("browser-agent/" + id + "/", {
+        type: "authenticated", resource_type: "image", invalidate: true,
+      });
+      if (result.partial || result.next_cursor) throw new Error("Incomplete screenshot deletion.");
+    },
     async upload(id, index, image, signal) {
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {

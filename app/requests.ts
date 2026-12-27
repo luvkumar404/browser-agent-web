@@ -68,3 +68,5 @@ export function subscribe(getToken: Token, id: string, snapshot: (run: Run) => v
   void open();
   return () => { controller.abort(); clearTimeout(timer); };
 }
+
+export type Api = <T>(url: string, body?: unknown) => Promise<T>;
