@@ -6,8 +6,8 @@ import type { Api } from "./requests";
 
 export type Summary = Run & { stepCount: number };
 
-export function History({ items, open, refresh, api }: {
-  items: Summary[]; open: (id: string) => void; refresh: () => Promise<void>; api: Api;
+export function History({ items, notice, open, refresh, api }: {
+  items: Summary[]; notice: string; open: (id: string) => void; refresh: () => Promise<void>; api: Api;
 }) {
   const [query, search] = useState("");
   const [status, filter] = useState("");
@@ -32,7 +32,9 @@ export function History({ items, open, refresh, api }: {
         <option value="">All modes</option><option value="live">Live</option><option value="demo">Demo</option>
       </select>
     </div>
-    {visible.length === 0 ? <p>{items.length ? "No matching runs." : "No runs yet."}</p> : <div className="table-scroll">
+    {notice && <p role="status">{notice}</p>}
+    {visible.length === 0 && !notice && <p>{items.length ? "No matching runs." : "No runs yet."}</p>}
+    {visible.length > 0 && <div className="table-scroll">
       <table><thead><tr>{["Task", "Status", "Steps", "Duration", "Tokens", "Created", ""].map(key => <th key={key}>{key}</th>)}</tr></thead>
         <tbody>{visible.map(item => <tr key={item.id}>
           <td><button onClick={() => open(item.id)}>{item.templateName && <small>Scheduled · {item.templateName}</small>}{item.mode === "demo" && <small>Demo · Sample data</small>}{item.task}</button></td>

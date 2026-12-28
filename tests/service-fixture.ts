@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createApi } from "../server/api";
-import { clerkAuth } from "../server/auth";
+import { appOrigins, clerkAuth } from "../server/auth";
 import { Database } from "../server/database";
 import { Jobs } from "../server/jobs";
 import type { Screenshots } from "../server/media";
@@ -33,7 +33,8 @@ export async function fixture(withUi = false) {
     const data = encode({ alg: "RS256", typ: "JWT", kid: "test", cat: "cl_B7d4PD111AAA" }) + "." + encode(claims);
     return data + "." + sign("RSA-SHA256", Buffer.from(data), privateKey).toString("base64url");
   }
-  const app = createApi(jobs, clerkAuth(origin, { jwtKey }), origin);
+  const origins = appOrigins(origin, true);
+  const app = createApi(jobs, clerkAuth(origins, { jwtKey }), origins);
   let ui: ReturnType<typeof import("next").default> | undefined;
   if (withUi) {
     process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY = "pk_test_" + Buffer.from("fixture.clerk.accounts.dev$").toString("base64");

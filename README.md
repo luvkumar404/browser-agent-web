@@ -41,7 +41,7 @@ Use [`.env.example`](.env.example) as a template for the root `.env` file. If it
 
 | Service | Configuration |
 | --- | --- |
-| Web server | Set `APP_ORIGIN` to the exact origin you open in the browser. The default is `http://127.0.0.1:3000`. |
+| Web server | Set `APP_ORIGIN` to the browser origin. The default is `http://127.0.0.1:3000`. For local HTTP development, the server accepts both `127.0.0.1` and `localhost` on that port. Production accepts only the configured origin. |
 | Clerk | Configure hosted sign-in to return to that origin. Set `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` before building and keep `CLERK_SECRET_KEY` on the server. |
 | Neon PostgreSQL | Use a dedicated database with TLS. Set `DATABASE_URL` to the pooled connection string and `DIRECT_URL` to the direct connection string for migrations. |
 | Cloudinary | Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` for authenticated screenshot storage. |

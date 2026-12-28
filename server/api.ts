@@ -20,7 +20,7 @@ declare module "express-serve-static-core" {
 
 const decision = z.object({ decision: z.enum(["approved", "rejected"]), answer: z.unknown().optional() });
 
-export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string) {
+export function createApi(jobs: Jobs, authenticate: Authenticate, origins: string[]) {
   const app = express();
   app.disable("x-powered-by");
   app.disable("etag");
@@ -38,7 +38,8 @@ export function createApi(jobs: Jobs, authenticate: Authenticate, origin: string
   app.use("/api", secured);
   secured.use(async (req, res, next) => {
     res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
-    if (req.get("origin") && req.get("origin") !== origin) {
+    const origin = req.get("origin");
+    if (origin !== undefined && !origins.includes(origin)) {
       res.status(403).json({ error: "Cross-origin requests are blocked." });
       return;
     }
