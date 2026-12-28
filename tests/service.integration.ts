@@ -17,7 +17,12 @@ test("Express, Clerk verification, Prisma, SSE and Chromium", { timeout: 60000 }
       headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }), ...extra },
       body: body && JSON.stringify(body),
     });
-  for (const bad of ["", "invalid", f.token(alice, { exp: 100 }), f.token(alice, { azp: "https://other.example" })]) {
+  const localhost = f.origin.replace("127.0.0.1", "localhost");
+  const firstVisit = await request(f.token(alice, { azp: localhost }), "", undefined, { Origin: localhost });
+  assert.equal(firstVisit.status, 200);
+  assert.deepEqual(await firstVisit.json(), []);
+  for (const bad of ["", "invalid", f.token(alice, { exp: 100 }), f.token(alice, { azp: "https://other.example" }),
+    f.token(alice, { azp: "http://localhost:9999" }), f.token(alice, { azp: undefined })]) {
     assert.equal((await request(bad, "", undefined, { "X-Authenticated-User": alice })).status, 401);
   }
   assert.equal((await request(a, "", demo, { Origin: "https://other.example" })).status, 403);

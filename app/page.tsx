@@ -76,6 +76,7 @@ function Workspace() {
   const { getToken } = useAuth();
   const api = useCallback(<T,>(url: string, body?: unknown) => requestJson<T>(getToken, url, body), [getToken]);
   const [history, setHistory] = useState<Summary[]>([]);
+  const [historyNotice, setHistoryNotice] = useState("Loading history…");
   const [run, setRun] = useState<Run | null>(null);
   const [view, setView] = useState<View>("task");
   const [draft, setDraft] = useState({ task: "", url: "" });
@@ -96,8 +97,12 @@ function Workspace() {
   const refreshHistory = useCallback(() => {
     const request = ++revision.current;
     return api<Summary[]>("/api/runs").then(items => {
-      if (request === revision.current) setHistory(items);
-    }).catch(() => setError("Could not load history."));
+      if (request !== revision.current) return;
+      setHistory(items);
+      setHistoryNotice("");
+    }).catch(() => {
+      if (request === revision.current) setHistoryNotice("Could not load history. Try refreshing.");
+    });
   }, [api]);
   useEffect(() => {
     void refreshHistory();
@@ -211,7 +216,7 @@ function Workspace() {
       <button className="icon-btn" aria-label="Refresh history" onClick={refreshHistory}><Icon name="refresh" size={15} /></button>
     </div>
     <nav aria-label="Run history">
-      {items.length === 0 && <p>No runs yet</p>}
+      {(historyNotice || items.length === 0) && <p role="status">{historyNotice || "No runs yet"}</p>}
       {items.map(item => <button key={item.id} className="history-item" aria-current={runId === item.id ? "page" : undefined}
         title={item.task} onClick={() => openRun(item.id)} disabled={pending}>
         <span>{item.mode === "demo" ? "Sample book catalog" : item.task}</span>
@@ -240,7 +245,7 @@ function Workspace() {
     <main className={run || view !== "task" ? "workspace" : "home"}>
       {error && <div role="alert" className="alert error"><span>{error}</span>
         <button className="icon-btn" aria-label="Dismiss error" onClick={() => setError("")}><Icon name="close" /></button></div>}
-      {view === "history" ? <History items={items} open={openRun} refresh={refreshHistory} api={api} />
+      {view === "history" ? <History items={items} notice={historyNotice} open={openRun} refresh={refreshHistory} api={api} />
         : view === "usage" ? <Dashboard api={api} />
         : view === "templates" ? <Templates api={api} load={edit} open={openRun} newTask={newTask} />
         : run ? <Inspector key={run.id} run={run} pending={pending} connected={connected} tab={tab} setTab={setTab}

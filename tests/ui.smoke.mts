@@ -40,6 +40,16 @@ try {
   assert.equal(response?.status(), 200);
   await ready;
   await page.getByRole("heading", { name: "What should the browser do?" }).waitFor();
+  const history = page.getByRole("navigation", { name: "Run history" });
+  await history.getByText("No runs yet", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("main").getByRole("alert").count(), 0);
+  await page.route("**/api/runs", route => route.fulfill({ status: 503, json: { error: "Service unavailable." } }), { times: 1 });
+  await button("Refresh history").click();
+  await history.getByText(/Could not load history/).waitFor();
+  assert.equal(await history.getByText("No runs yet").count(), 0);
+  await button("Refresh history").click();
+  await history.getByText("No runs yet", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Could not load history/).count(), 0);
   await page.evaluate(() => document.fonts.ready);
   assert.ok(await page.evaluate(() => [...document.fonts].some(font => font.family.includes("Fustat") && font.status === "loaded")));
   assert.ok(await button("Run").isDisabled());
