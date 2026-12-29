@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import Image from "next/image";
-import { ClerkProvider, RedirectToSignIn, useAuth } from "@clerk/react";
+import { ClerkProvider, useAuth } from "@clerk/react";
+import Landing from "./landing";
 import { requestJson, subscribe } from "./requests";
 import { DEMO_TASK, terminal, type Run } from "@/lib/types";
 import { Icon, Modal, Status } from "./ui";
@@ -63,13 +64,26 @@ export default function Home() {
   if (hash.startsWith("#replay=")) return <PublicReplay key={hash} token={hash.slice(8)} />;
   const key = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
   if (!key) return <p role="alert">Clerk is not configured.</p>;
-  return <ClerkProvider publishableKey={key}><Session /></ClerkProvider>;
+  return <ClerkProvider publishableKey={key}
+    localization={{
+      signIn: { start: { title: "Log in to Browser Agent", subtitle: "Welcome back to your workspace." } },
+      signUp: { start: { title: "Sign up for Browser Agent", subtitle: "Create an account to run your first task." } },
+    }}
+    appearance={{
+      variables: { colorPrimary: "#166143", fontFamily: '"Fustat Variable", Arial, sans-serif', borderRadius: "0.75rem" },
+      elements: {
+        modalBackdrop: { background: "rgba(15, 39, 33, .38)", backdropFilter: "blur(6px)" },
+        modalContent: { marginBlock: "auto", paddingBlock: "20px" },
+        headerTitle: { fontSize: "1.3rem", color: "#14382e" },
+      },
+    }}>
+    <Session />
+  </ClerkProvider>;
 }
 
 function Session() {
   const { isLoaded, isSignedIn, userId } = useAuth();
-  if (!isLoaded) return null;
-  return isSignedIn ? <Workspace key={userId} /> : <RedirectToSignIn />;
+  return isLoaded && isSignedIn ? <Workspace key={userId} /> : <Landing />;
 }
 
 function Workspace() {
